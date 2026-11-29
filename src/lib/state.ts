@@ -11,7 +11,7 @@ import type {
   AdminRequest, LeaveDetails, MonthClose, OtherDetails, RequestStep, TimesheetCalc, TimesheetConfig, TimesheetDay,
   PersonalBoard, PersonalStatus, PersonalTask, Priority, ProjectStage, WorkScope,
 } from './types'
-import { emptyStaffing, ensureProjectPhases } from './organization'
+import { emptyStaffing, ensureProjectPhases, rdStaff } from './organization'
 import { boardOf, descendants, nextOrder, tasksOf } from './personal'
 import {
   configFor, dayKey, hm, hourLeaveMinutes, isOffDay, KIND_FA, LEAVE_CAT_FA, leaveDates, monthRange, settleDays, STATUS_FA,
@@ -21,12 +21,13 @@ import { AUDIT_FIELD } from './taskFields'
 import type { ScoreRecord, ScoreOverride } from './scores'
 import { categoryOfProject, projectCategories, type ProjectCategoryConfig } from './projectDetails'
 import { canViewTask, guard, has } from './policy'
+import { applyMessaging, MESSAGING_ACTIONS, type MessagingAction } from './messaging'
 
 export type Page = 'settings' | 'home' | 'projects' | 'project' | 'workload' | 'review' | 'runs' | 'admin' | 'notifications' | 'pchat' | 'chat' | 'team' | 'supervision' | 'points'
   | 'documents' | 'links' | 'requests' | 'timesheet' | 'inbox' | 'adminreports' | 'personal' | 'finadmin'
 /** Pages of the Project Control section: CEO and Project Control only */
 export const CONTROL_PAGES: Page[] = ['workload', 'review', 'runs', 'points', 'admin']
-export interface Nav { page: Page; projectId?: string; channelId?: string; teamId?: string; date?: string; userId?: string; requestId?: string; space?: FinSpace; tab?: string; taskView?: string }
+export interface Nav { page: Page; projectId?: string; channelId?: string; teamId?: string; date?: string; userId?: string; requestId?: string; space?: FinSpace; tab?: string; taskView?: string; messageId?:string }
 
 export interface State extends WorkspaceData, OfficeData {
   teams: Team[]; users: User[]; projects: Project[]; tasks: Record<string, Task>
@@ -56,7 +57,7 @@ export type ThemeChoice = 'system' | 'light' | 'dark'
 
 export const WRITEBACK_DELAY_SEC = 120
 
-export type Action = RoleAction | WhiteboardAction | OfficeAction | WorkspaceAction
+export type Action = RoleAction | WhiteboardAction | OfficeAction | WorkspaceAction | MessagingAction
   | { type: 'classifyTasks'; ids: string[]; projectStage: ProjectStage; workScope?: WorkScope }
   | { type: 'teamAdd'; team: Team }
   | { type: 'teamUpdate'; id: string; patch: Pick<Team, 'name' | 'kind' | 'icon'> }
@@ -78,7 +79,7 @@ export type Action = RoleAction | WhiteboardAction | OfficeAction | WorkspaceAct
   | { type: 'addTask'; task: Task }
   | { type: 'addComment'; taskId: string; text: string }
   | { type: 'sendMessage'; channelId: string; text: string }
-  | { type: 'readNotifs'; ids?: string[] }
+  | { type: 'readNotifs'; ids?: string[]; unread?:boolean }
   | { type: 'readChannel'; channelId: string }
   | { type: 'review'; ids: string[]; approve: boolean }
   | { type: 'addRun'; run: SyncRun }
@@ -97,6 +98,7 @@ export type Action = RoleAction | WhiteboardAction | OfficeAction | WorkspaceAct
   | { type: 'statusInherit'; scope: string }
   | { type: 'projectAdd'; project: Project }
   | { type: 'projectUpdate'; id: string; patch: Partial<Project> }
+  | {type:'projectChatMembers';id:string;memberIds:string[]|null}
   | { type: 'projectCategory'; op: 'create'|'rename'|'remove'; name: string; replacement?: string }
   | { type: 'projectLifecycle'; id: string; op: 'archive'|'unarchive'|'delete'|'restore'; confirmation?: string }
   | { type: 'createFlowTask'; task: Task; files?: NewFile[] }
@@ -328,7 +330,7 @@ export function reducer(state: State, a: Action): State {
       : a.type === 'editWorkLog' || a.type === 'deleteWorkLog' ? state.workLogs.find((l) => l.id === a.id)?.taskId : undefined
     return { ...state, denial: { id: seq++, text: denied }, audit: [auditOf(state, 'security', `Rejection Access: ${ACTION_FA[a.type] ?? a.type} — ${denied}`, t && state.tasks[t] ? t : undefined), ...state.audit] }
   }
-  const next = OFFICE_ACTIONS.has(a.type) ? applyOffice(state, a as OfficeAction) : WORKSPACE_ACTIONS.has(a.type) ? applyWorkspace(state, a as WorkspaceAction) : apply(state, a as Exclude<Action, WorkspaceAction | OfficeAction>)
+  const next = MESSAGING_ACTIONS.has(a.type)?applyMessaging(state,a as MessagingAction):OFFICE_ACTIONS.has(a.type) ? applyOffice(state, a as OfficeAction) : WORKSPACE_ACTIONS.has(a.type) ? applyWorkspace(state, a as WorkspaceAction) : apply(state, a as Exclude<Action, WorkspaceAction | OfficeAction | MessagingAction>)
   if (TIMESHEET_TRIGGERS.has(a.type)) return settleTimesheets(next)
   return next
 }
@@ -505,7 +507,7 @@ function applyPersonal(state: State, a: PersonalAction): State {
   }
 }
 
-function apply(state: State, a: Exclude<Action, WorkspaceAction | OfficeAction>): State {
+function apply(state: State, a: Exclude<Action, WorkspaceAction | OfficeAction | MessagingAction>): State {
   switch (a.type) {
     case 'login': return { ...state, session: a.id, nav: state.nav.page ? state.nav : { page: 'home' } }
     case 'logout': return { ...state, session: null, openTaskId: null, profileUserId: null, nav: { page: 'home' } }
@@ -601,7 +603,7 @@ function apply(state: State, a: Exclude<Action, WorkspaceAction | OfficeAction>)
     }
     case 'readNotifs': {
       const ids = a.ids ? new Set(a.ids) : null
-      return { ...state, notifications: state.notifications.map((n) => (n.userId === state.session && (!ids || ids.has(n.id)) && !n.read ? { ...n, read: true } : n)) }
+      return { ...state, notifications: state.notifications.map((n) => (n.userId === state.session && (!ids || ids.has(n.id)) && n.read===!!a.unread ? { ...n, read: !a.unread } : n)) }
     }
     case 'readChannel': {
       const key = `${actor(state)}|${a.channelId}`
@@ -786,8 +788,9 @@ function apply(state: State, a: Exclude<Action, WorkspaceAction | OfficeAction>)
     case 'teamUpdate': return { ...state, teams: state.teams.map((t) => t.id === a.id ? { ...t, name: a.patch.name.trim(), kind: a.patch.kind, icon: a.patch.icon ?? t.icon } : t), audit: [auditOf(state, 'admin', "Team Edit: " + a.id), ...state.audit] }
     case 'teamArchive': return { ...state, teams: state.teams.map((t) => t.id === a.id ? { ...t, archived: a.archived } : t), audit: [auditOf(state, 'admin', "Team Status " + a.id + ': ' + (a.archived ? "Category: Archives" : "Actively")), ...state.audit] }
     case 'teamMember': return { ...state, users: state.users.map((u) => u.id === a.userId ? { ...u, teamId: a.teamId } : u), audit: [auditOf(state, 'admin', "Change of organizational membership " + a.userId + " from " + (state.users.find((u) => u.id === a.userId)?.teamId || "No team") + " the New York Times " + (a.teamId || "No team")), ...state.audit] }
-    case 'projectAdd': return { ...state, tasks: ensureProjectPhases(state.tasks, a.project), projects: [...state.projects, { ...a.project, sdTeamId: a.project.sdTeamId ?? a.project.phase1TeamId, staffing: { ...emptyStaffing(), ...a.project.staffing } }], audit: [auditOf(state, 'admin', `Project ${a.project.code} is defined`), ...state.audit] }
-    case 'projectUpdate': return { ...state, projects: state.projects.map((p) => (p.id === a.id ? { ...p, ...a.patch } : p)) }
+    case 'projectAdd': { const staffing={...emptyStaffing(),...a.project.staffing}; staffing.pd=rdStaff(staffing.pd); return { ...state, tasks: ensureProjectPhases(state.tasks, a.project), projects: [...state.projects, { ...a.project, sdTeamId: a.project.sdTeamId ?? a.project.phase1TeamId, staffing }], audit: [auditOf(state, 'admin', `Project ${a.project.code} is defined`), ...state.audit] } }
+    case 'projectUpdate': return { ...state, projects: state.projects.map((p) => (p.id === a.id ? { ...p, ...a.patch, ...(a.patch.staffing?.pd?{staffing:{...a.patch.staffing,pd:rdStaff(a.patch.staffing.pd)}}:{}) } : p)) }
+    case 'projectChatMembers': return {...state,projects:state.projects.map(p=>p.id===a.id?{...p,chatMemberIds:a.memberIds??undefined}:p),audit:[auditOf(state,'admin',`Project chat members updated (${a.id})`),...state.audit]}
     case 'projectCategory': {
       const replacement=a.op==='remove'?(a.replacement||'Other'):a.replacement
       const names=projectCategories(state).filter(n=>a.op==='create'||n!==a.name)

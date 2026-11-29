@@ -17,7 +17,9 @@ import { projectProgress, taskStage } from '@/lib/projectProgress'
 import { ProjectStages } from '@/components/ProjectStages'
 import { ManualProjectTaskDialog } from '@/components/ManualProjectTaskDialog'
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { ArrowLeft, Plus, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Plus, RefreshCw, MessageCircle } from 'lucide-react'
+import { projectChatNav } from '@/lib/projectChat'
+import { ProjectChatMembers } from '@/components/ProjectChatMembers'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { useFmt, useStore } from '@/lib/store'
@@ -147,6 +149,8 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         <PageHeader eyebrow={`${p.code}, ${projectTypeLabel(p.type)}`} title={p.name} actions={(
           <>
             <MdrButton project={p} />
+            {store.myChannels.includes(`project:${p.id}`)&&<Button variant="outline" onClick={()=>dispatch({type:'nav',nav:projectChatNav(p.id)})}><MessageCircle className="h-4 w-4" /> Project Chat</Button>}
+            <ProjectChatMembers project={p} label="Chat Members"/>
             {can.perm('project.define')&&can.perm('project.edit')&&<><Button variant="outline" onClick={()=>lifecycle(p.deletedAt?'restore':p.archivedAt?'unarchive':'archive')}>{p.deletedAt?'Restore Project':p.archivedAt?'Unarchive Project':'Archive Project'}</Button>{!p.deletedAt&&can.admin&&<Button variant="outline" onClick={()=>{setDeleteName('');setDeleteOpen(true)}}>Delete Project</Button>}</>}
             {can.perm('project.define') && can.perm('project.edit') && <Button variant="outline" onClick={() => setEditOpen(true)}>Details and Responsibilities</Button>}
             {can.syncProject(p.id) && <Button variant="outline" onClick={() => runManualSync(store, p.id)} disabled={syncing} aria-busy={syncing}><RefreshCw className={cn('h-4 w-4', syncing && 'animate-spin')} /> {syncing ? 'Syncing…' : 'MDR Sync'}</Button>}

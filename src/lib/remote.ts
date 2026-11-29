@@ -8,7 +8,7 @@ import { reducer, type Action, type State } from './state'
 /** The page was served by the Taraz server (it adds this meta tag); the single-file demo has none */
 export const SERVER_MODE = true
 
-export interface ServerInfo { google?: { configured: boolean; email: string | null }; syncEveryHours?: number; writebackDelaySec?: number }
+export interface ServerInfo { google?: { configured: boolean; email: string | null }; syncEveryHours?: number; writebackDelaySec?: number; messageFileBytes?:number }
 export type Phase = 'loading' | 'anon' | 'in' | 'offline'
 
 /** Actions that only change what this browser shows; they never go to the server */

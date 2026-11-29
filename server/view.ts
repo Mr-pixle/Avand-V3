@@ -9,6 +9,7 @@ import { canSeeAllLogs, canSeeAuditEntry, canSeeRequest, canSeeTeamSpace, canSee
 import type { State } from '../src/lib/state'
 import type { AuditEntry, Leave, Task, User, WorkLog } from '../src/lib/types'
 import { orderedTeams } from '../src/lib/brand'
+import { messageAt, messageAccess, type ConversationMessage } from '../src/lib/messaging'
 
 type Entries = Partial<Record<Collection, [string, unknown][]>>
 
@@ -22,6 +23,8 @@ const directoryUser = cache<User>(({ password: _p, email: _email, nationalId: _n
 /** Someone else's Work Log: the time counts in totals, the text and its history stay with its owner and managers */
 const redactedLog = cache<WorkLog>((l) => ({ ...l, description: '', revisions: undefined, deleteReason: undefined }))
 const noteless = cache<Leave>(({ note: _n, ...l }) => l as Leave)
+const removedMessage=cache<ConversationMessage>(m=>({...m,text:'',files:[],mentions:[],reactions:{}}))
+const inaccessibleMessage=cache<ConversationMessage>(m=>({...m,text:'',files:[],mentions:[],reactions:{},forwardScope:undefined,deletedAt:m.deletedAt??m.at}))
 
 export function viewOf(state: State, me: User): Entries {
   const task = (id: string | undefined) => (id ? state.tasks[id] : undefined)
@@ -66,9 +69,10 @@ export function viewOf(state: State, me: User): Entries {
       case 'documents': case 'importantLinks': case 'folderIcons': list = has(me, 'library.view') ? all : []; break
       case 'tasks': list = all.filter(([, t]) => seeTask(t as Task)); break
       case 'allocations': list = all.filter(([k]) => seeTaskId(k)); break
-      case 'comments': case 'reviewRounds': case 'attachments': list = all.filter(([, x]) => seeTaskId((x as { taskId: string }).taskId)); break
-      case 'messages': list = all.filter(([, m]) => inChannel((m as { channelId: string }).channelId)); break
-      case 'notifications': list = all.filter(([, n]) => {const x=n as State['notifications'][number];return x.userId===me.id&&(x.link?.type!=='task'||seeTaskId(x.link.id))}); break
+      case 'comments': list=all.filter(([,x])=>seeTaskId((x as {taskId:string}).taskId)).map(([k,m])=>[k,(m as ConversationMessage).forwardScope&&!messageAccess(state,me,m as ConversationMessage)?inaccessibleMessage(m as ConversationMessage):(m as ConversationMessage).deletedAt?removedMessage(m as ConversationMessage):m]);break
+      case 'reviewRounds': case 'attachments': list = all.filter(([, x]) => seeTaskId((x as { taskId: string }).taskId)); break
+      case 'messages': list = all.filter(([, m]) => inChannel((m as { channelId: string }).channelId)).map(([k,m])=>[k,(m as ConversationMessage).forwardScope&&!messageAccess(state,me,m as ConversationMessage)?inaccessibleMessage(m as ConversationMessage):(m as ConversationMessage).deletedAt?removedMessage(m as ConversationMessage):m]); break
+      case 'notifications': list = all.filter(([, n]) => {const x=n as State['notifications'][number];if(x.userId!==me.id)return false;const l=x.link;let m:ConversationMessage|undefined;if(l?.type==='chat'){if(!inChannel(l.channelId))return false;if(l.messageId)m=messageAt(state,{kind:'channel',id:l.channelId},l.messageId)}if(l?.type==='task'){if(!seeTaskId(l.id))return false;if(l.messageId)m=messageAt(state,{kind:'task',id:l.id},l.messageId)}return !m||!m.deletedAt&&(!m.forwardScope||messageAccess(state,me,m))}); break
       case 'lastRead': list = all.filter(([k]) => k.startsWith(`${me.id}|`)); break
       case 'internalProjects': list = all.filter(([, p]) => canSeeTeamSpace(me, (p as { teamId: string }).teamId)); break
       case 'pointEntries': list = all.filter(([, e]) => points || (e as { userId: string }).userId === me.id); break

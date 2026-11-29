@@ -4,7 +4,7 @@ const pages: readonly Page[] = [
   'settings', 'home', 'projects', 'workload', 'review', 'runs', 'admin', 'notifications', 'chat', 'team',
   'supervision', 'points', 'documents', 'links', 'requests', 'timesheet', 'inbox', 'adminreports', 'personal', 'finadmin',
 ]
-const details = ['channelId', 'requestId', 'userId', 'date', 'tab', 'taskView'] as const
+const details = ['channelId', 'requestId', 'userId', 'date', 'tab', 'taskView','messageId'] as const
 
 export function readNavigation(hash: string): Nav {
   const fragment = hash.replace(/^#/, '')

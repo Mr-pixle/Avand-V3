@@ -1,6 +1,5 @@
 // Pure domain selectors shared by the reducer, the permission policy and the UI.
 // No React here: this module moves to the server unchanged in the backend version.
-import { projectPeople } from './organization'
 import type { State } from './state'
 import type { FlowState, Project, Status, Task, User } from './types'
 
@@ -60,18 +59,16 @@ export const activeOf = (users: User[]) => users.filter((u) => u.status === 'act
 /** Teams of a project: the fixed teams (Project Control, R&D, Interior, Presentation, Render) work on every project */
 export function projectTeams(p: Project) { return [...new Set(['ctl', 'rd', p.phase1TeamId, p.sdTeamId, 'int', 'ren', 'prs', p.phase2TeamId, 'sup', ...(p.teamIds ?? [])].filter((id): id is string => !!id))] }
 
-/** Roles that see every project channel without being in a project team */
-const CHANNEL_ALL: User['role'][] = ['ceo', 'management']
-
 export function isSupervisionMember(state: Pick<State,'teams'>, user?: User) { return !!user && user.status==='active' && state.teams.some(t=>t.id===user.teamId&&t.kind==='supervision'&&!t.archived) }
+export function projectChatEligible(state:Pick<State,'teams'>,u:User){return u.status==='active'&&(isSupervisionMember(state,u)||u.role==='ceo'||!Array.isArray(u.rolePermissions)||u.rolePermissions.includes('project.view'))}
 export function isSiteIssue(state: Pick<State,'teams'|'users'>, t:Task) { return t.kind==='supervision'&&!t.reviewSourceTaskId&&state.teams.some(tm=>tm.kind==='supervision'&&tm.id===(t.creatorTeamId??state.users.find(u=>u.id===(t.createdBy??t.reporterId))?.teamId)) }
 export function channelMembers(state: Pick<State, 'users' | 'projects' | 'teams'>, channelId: string): string[] {
   const act = activeOf(state.users)
-  if (!channelId.startsWith('project:')) return act.map((u) => u.id)
+  if (!channelId.startsWith('project:')) return ['general','announce'].includes(channelId)?act.map(u=>u.id):[]
   const p = state.projects.find((x) => `project:${x.id}` === channelId)
   if (!p||p.deletedAt) return []
-  const teams = new Set(projectTeams(p))
-  return act.filter((u) => teams.has(u.teamId) || isSupervisionMember(state,u) || CHANNEL_ALL.includes(u.role) || projectPeople(p).includes(u.id)).map((u) => u.id)
+  // Project chat follows the existing Project View permission, including explicit custom-role restrictions.
+  return act.filter(u=>projectChatEligible(state,u)&&(!Array.isArray(p.chatMemberIds)||p.chatMemberIds.includes(u.id))).map(u=>u.id)
 }
 
 export function parseMentions(text: string, users: User[]) {

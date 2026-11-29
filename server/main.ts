@@ -2,9 +2,10 @@
 import { resolveRole } from '../src/lib/accessRoles'
 import { migrateArchitecturalStages, migrateProjectPhases, migratePhase2Team, migrateAvandTeams, migrateOrganization, migrateStages, migrateWorkspace, migrateOffice, migrateManualDocTypes } from './migrations'
 import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { setIdBase, type State } from '../src/lib/state'
 import { refreshToday } from '../src/lib/seed'
 import { setPassword } from './auth'
@@ -28,6 +29,9 @@ export async function startServer(opts: ServerOptions = {}) {
   const log = opts.log ?? ((m: string) => console.log(`[taraz] ${m}`))
   const url = env.DATABASE_URL
   if (!url) throw new Error('DATABASE_URL is required (postgres://user:pass@host:5432/db)')
+  const certPath=env.AVAND_TLS_CERT_FILE,keyPath=env.AVAND_TLS_KEY_FILE
+  if(!!certPath!==!!keyPath)throw new Error('Set both AVAND_TLS_CERT_FILE and AVAND_TLS_KEY_FILE to enable HTTPS.')
+  const tls=certPath&&keyPath?{cert:readFileSync(certPath),key:readFileSync(keyPath)}:undefined
   const db = connect(url)
   await migrate(db)
 
@@ -81,16 +85,17 @@ export async function startServer(opts: ServerOptions = {}) {
   const staticDir = env.TARAZ_STATIC_DIR ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web-dist')
   const app = createApp({
     core, jobs, db, staticDir: existsSync(path.join(staticDir, 'index.html')) ? staticDir : null,
-    secureCookies: env.TARAZ_COOKIE_SECURE ? env.TARAZ_COOKIE_SECURE === '1' : false,
+    secureCookies: !!tls || env.TARAZ_COOKIE_SECURE === '1',
     syncEveryHours, writebackDelaySec, schedule, version: VERSION,
+    messageFileMB:Number(env.AVAND_MESSAGE_FILE_MB??12),
   })
-  const server = createServer((req, res) => { void app(req, res) })
+  const server = tls?createHttpsServer(tls,(req,res)=>{void app(req,res)}):createServer((req, res) => { void app(req, res) })
   server.keepAliveTimeout = 65_000
   const port = opts.port ?? Number(env.PORT ?? 8080)
   await new Promise<void>((res) => server.listen(port, env.HOST ?? '0.0.0.0', () => res()))
   const address = server.address()
   const actualPort = typeof address === 'object' && address ? address.port : port
-  log(`listening on :${actualPort} (${core.state.users.length} users, ${Object.keys(core.state.tasks).length} tasks)`)
+  log(`listening on :${actualPort}${tls?' (HTTPS)':''} (${core.state.users.length} users, ${Object.keys(core.state.tasks).length} tasks)`)
   return {
     port: actualPort, core, jobs, db,
     async close() {

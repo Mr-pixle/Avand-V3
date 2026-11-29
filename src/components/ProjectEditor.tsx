@@ -8,7 +8,7 @@ import { Label } from './ui/label'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { useStore } from '@/lib/store'
 import { guard } from '@/lib/policy'
-import { emptyStaffing, SCOPE_FA, scopeTeam, staffingOf, WORK_SCOPES } from '@/lib/organization'
+import { emptyStaffing, SCOPE_FA, scopeTeam, staffingOf, WORK_SCOPES, phaseManagers } from '@/lib/organization'
 import { mdrHref } from '@/lib/mdr'
 import { projectTypeLabel } from '@/lib/displayLabels'
 import { PROJECT_TEXT_FIELDS, PROJECT_TEXT_KEYS, PROJECT_TEXT_LIMIT, categoryOfProject, projectCategories, projectSupervisors } from '@/lib/projectDetails'
@@ -59,7 +59,7 @@ export function ProjectEditor({ project, open, onOpenChange }: { project?: Proje
     return <div key={key}><Label htmlFor={`project-${key}`}>Department {SCOPE_FA[scope]}</Label><select id={`project-${key}`} className={selectClass} value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })}><option value="">Select a team</option>{state.teams.filter((t) => (t.kind === kind || (scope === 'phase2' && t.kind === 'revit') || t.id === f[key]) && (!t.archived || t.id === f[key])).map((t) => <option key={t.id} value={t.id} disabled={t.archived}>{t.name}</option>)}</select></div>
   }
   const submit = () => {
-    if (!project && !f.sdTeamId) { toast.error('Select the responsible CD team for SD.'); return }
+    if (!f.phase1TeamId && !f.sdTeamId && !f.phase2TeamId) { toast.error('Select at least one department.'); return }
     const areaM2 = area === '' ? null : Number(area)
     if (areaInput.current?.validity.badInput || (areaM2 !== null && (!Number.isFinite(areaM2) || areaM2 < 0))) {
       setAreaError(true)
@@ -70,7 +70,7 @@ export function ProjectEditor({ project, open, onOpenChange }: { project?: Proje
     const url = mdrHref(f.mdrUrl)
     // Existing sample projects can be edited without replacing an intentionally missing MDR.
     if ((!project || f.mdrUrl !== project.mdrUrl) && !url) { toast.error('Enter a valid Google Sheets link for the project.'); return }
-    const resources = { phase1TeamId: f.phase1TeamId, sdTeamId: f.sdTeamId || f.phase1TeamId, phase2TeamId: f.phase2TeamId, teamIds: f.teamIds, staffing }
+    const resources = { phase1TeamId: f.phase1TeamId, sdTeamId: f.sdTeamId, phase2TeamId: f.phase2TeamId, teamIds: f.teamIds, staffing }
     const metadata: Partial<Project> = {}
     for (const key of PROJECT_TEXT_KEYS) {
       const value = details[key].trim() || null
@@ -95,7 +95,7 @@ export function ProjectEditor({ project, open, onOpenChange }: { project?: Proje
     if (error) { toast.error(error); return }
     dispatch(action); onOpenChange(false)
   }
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent dir="ltr" className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"><DialogHeader className="text-start"><DialogTitle>{project ? 'Edit Project Details and Responsibilities' : 'New Project'}</DialogTitle><DialogDescription>Project responsibilities are assigned independently of company roles and teams.</DialogDescription></DialogHeader>
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent dir="ltr" className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader className="text-start"><DialogTitle>{project ? 'Edit Project Details and Responsibilities' : 'New Project'}</DialogTitle><DialogDescription>Project responsibilities are assigned independently of company roles and teams.</DialogDescription></DialogHeader>
     <fieldset className="flex flex-wrap items-center gap-4 rounded-xl border p-3">
       <legend className="px-1 text-sm font-medium">Project Cover Image</legend>
       <ProjectCover image={cover} className="w-32 shrink-0 rounded-lg" />
@@ -160,9 +160,9 @@ export function ProjectEditor({ project, open, onOpenChange }: { project?: Proje
     </fieldset>
     {(!project || can.perm('staffing.edit')) && <><fieldset className="rounded-xl border p-3"><legend className="px-1 text-sm font-semibold">Other Project Teams</legend><div className="flex flex-wrap gap-3">{state.teams.filter((t) => !['management','revit'].includes(t.kind) && (!t.archived || f.teamIds.includes(t.id))).map((t) => <label key={t.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.teamIds.includes(t.id)} onChange={(e) => setF({ ...f, teamIds: e.target.checked ? [...f.teamIds, t.id] : f.teamIds.filter((id) => id !== t.id) })} />{t.name}</label>)}</div></fieldset>
     <Input aria-label="Find Project Members" placeholder="Search designers and assistants by name or username" value={q} onChange={(e) => setQ(e.target.value)} />
-    {WORK_SCOPES.map((scope) => <fieldset key={scope} className="rounded-xl border p-3"><legend className="px-1 font-semibold">Responsibilities: {SCOPE_FA[scope]}</legend>
-      {pickPerson(`Project Manager: ${SCOPE_FA[scope]}`, staffing[scope].managerId, (id) => setStaffing({ ...staffing, [scope]: { ...staffing[scope], managerId: id } }))}
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">{(['designerIds', 'assistantIds'] as const).map((key) => <fieldset key={key}><legend className="mb-1 text-sm">{key === 'designerIds' ? 'Designers' : 'Assistant Designers'} {SCOPE_FA[scope]} ({staffing[scope][key].length})</legend><div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border p-2">{people.filter((u) => !q || u.name.includes(q) || u.username.includes(q)).map((u) => <label key={u.id} className="flex items-center gap-2 text-sm"><input aria-label={`${key === 'designerIds' ? 'Designer' : 'Assistant Designer'} ${SCOPE_FA[scope]} ${u.username}`} type="checkbox" checked={staffing[scope][key].includes(u.id)} onChange={(e) => setStaffing({ ...staffing, [scope]: { ...staffing[scope], [key]: e.target.checked ? [...staffing[scope][key], u.id] : staffing[scope][key].filter((id) => id !== u.id) } })} />{u.name}</label>)}</div></fieldset>)}</div>
+    {WORK_SCOPES.map((scope) => <fieldset key={scope} className="rounded-xl border p-3"><legend className="px-1 font-semibold">Responsibilities: {scope==='pd'?'R&D':SCOPE_FA[scope]}</legend>
+      {scope==='pd'?pickPerson('R&D Manager', staffing[scope].managerId, (id) => setStaffing({ ...staffing, [scope]: { ...staffing[scope], managerId: id } })): <fieldset><legend className="mb-1 text-sm">{SCOPE_FA[scope]} Managers ({phaseManagers(staffing[scope]).length})</legend><div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border p-2">{state.users.filter(u=>phaseManagers(staffing[scope]).includes(u.id)||(u.status==='active'&&u.teamId===scopeTeam(f as Project,scope))).map(u=><label key={u.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={phaseManagers(staffing[scope]).includes(u.id)} onChange={e=>{const ids=phaseManagers(staffing[scope]);const next=e.target.checked?[...ids,u.id]:ids.filter(id=>id!==u.id);setStaffing({...staffing,[scope]:{...staffing[scope],managerIds:next,managerId:next[0]}})}}/>{u.name}</label>)}</div></fieldset>}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">{(['designerIds', 'assistantIds'] as const).filter(key=>scope!=='pd'||key==='assistantIds').map((key) => <fieldset key={key}><legend className="mb-1 text-sm">{key === 'designerIds' ? 'Designers' : 'Assistant'} ({staffing[scope][key].length})</legend><div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border p-2">{people.filter((u) => !q || u.name.includes(q) || u.username.includes(q)).map((u) => <label key={u.id} className="flex items-center gap-2 text-sm"><input aria-label={`${key === 'designerIds' ? 'Designer' : 'Assistant'} ${SCOPE_FA[scope]} ${u.username}`} type="checkbox" checked={staffing[scope][key].includes(u.id)} onChange={(e) => setStaffing({ ...staffing, [scope]: { ...staffing[scope], [key]: e.target.checked ? [...staffing[scope][key], u.id] : staffing[scope][key].filter((id) => id !== u.id) } })} />{u.name}</label>)}</div></fieldset>)}</div>
     </fieldset>)}</>}
     <DialogFooter className="gap-2 sm:justify-start"><Button disabled={readingCover} onClick={submit}>{project ? 'Save Project' : 'New Project'}</Button><Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button></DialogFooter>
   </DialogContent></Dialog>
@@ -179,7 +179,7 @@ export function ProjectResponsibilities({ project }: { project: Project }) {
     ['Supervisor', project.supervisorId ? userById[project.supervisorId]?.name ?? 'Unavailable' : 'Unassigned'],
     ['Interior Design By Pargar', project.interiorDesignByPargar == null ? null : project.interiorDesignByPargar ? 'Yes' : 'No'],
   ]
-  return <section className="glass-card p-4" aria-label="Project Responsibilities"><h2 className="font-semibold">Project Staffing</h2><p className="mt-2 text-sm">Chief Architect: {staff.chiefArchitectId ? names([staff.chiefArchitectId]) : 'Unassigned'}</p><div className="mt-3 grid gap-4 md:grid-cols-2">{WORK_SCOPES.map((scope) => <div key={scope} className="rounded-xl border p-3 text-sm"><h3 className="font-semibold">{SCOPE_FA[scope]} · {teamById[scopeTeam(project, scope)]?.name ?? 'No team'}</h3><p className="mt-2">Manager: {staff[scope].managerId ? names([staff[scope].managerId!]) : 'Unassigned'}</p><p className="mt-2">Designers: {names(staff[scope].designerIds)}</p><p className="mt-2">Help Designers: {names(staff[scope].assistantIds)}</p></div>)}</div>
+  return <section className="glass-card p-4" aria-label="Project Responsibilities"><h2 className="font-semibold">Project Staffing</h2><p className="mt-2 text-sm">Chief Architect: {staff.chiefArchitectId ? names([staff.chiefArchitectId]) : 'Unassigned'}</p><div className="mt-3 grid gap-4 md:grid-cols-2">{WORK_SCOPES.map((scope) => <div key={scope} className="rounded-xl border p-3 text-sm"><h3 className="font-semibold">{scope==='pd'?'R&D':SCOPE_FA[scope]} · {teamById[scopeTeam(project, scope)]?.name ?? 'No team'}</h3><p className="mt-2">{scope==='pd'?'R&D Manager':'Managers'}: {names(phaseManagers(staff[scope]))}</p>{scope!=='pd'&&<p className="mt-2">Designers: {names(staff[scope].designerIds)}</p>}<p className="mt-2">Assistant: {names(staff[scope].assistantIds)}</p></div>)}</div>
     <details className="mt-3 rounded-xl border p-3 text-sm">
       <summary className="cursor-pointer font-semibold">Project Information</summary>
       <dl className="mt-3 grid gap-3 sm:grid-cols-2">

@@ -1,17 +1,16 @@
-import { legacySystemText, projectTypeLabel } from '@/lib/displayLabels'
+import { projectTypeLabel } from '@/lib/displayLabels'
 import { TeamName } from '@/components/ItemIcon'
 import { compareTeams } from '@/lib/brand'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, Bell, Hash, Info, Lock, Megaphone, Users } from 'lucide-react'
+import { useEffect, useMemo, useRef } from 'react'
+import { ArrowUpRight, Bell, Hash, Lock, Megaphone, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { sortedProjectChannels } from '@/lib/projectChat'
 import { cn } from '@/lib/utils'
 import { channelMembers, useFmt, useStore } from '@/lib/store'
-import { tehranISO } from '@/lib/jalali'
-import type { ChatMessage } from '@/lib/types'
 import { Empty, Initials, PageHeader } from '@/components/common'
-import { MentionInput, RichText } from '@/components/Mention'
-import { NotifItem, useOpenLink } from './Notifications'
+import { Conversation } from '@/components/Conversation'
+import { ProjectChatMembers } from '@/components/ProjectChatMembers'
+import { NotifItem } from './Notifications'
 
 export function channelName(store: ReturnType<typeof useStore>, id: string) {
   if (id === 'general') return 'General Chat'
@@ -24,14 +23,11 @@ export function ChatPage({ kind }: { kind: 'project' | 'general' }) {
   const store = useStore()
   const { state, dispatch, myChannels, unreadIn, me, can, userById, teamById, projectById, myNotifs } = store
   const { n } = useFmt()
-  const channels = myChannels.filter((c) => (kind === 'project' ? c.startsWith('project:') : !c.startsWith('project:')))
+  const channels = kind==='project'?sortedProjectChannels(state.projects,myChannels):myChannels.filter(c=>!c.startsWith('project:'))
   const current = state.nav.channelId && channels.includes(state.nav.channelId) ? state.nav.channelId : channels[0]
-  const messages = useMemo(() => state.messages.filter((m) => m.channelId === current).sort((a, b) => a.at.localeCompare(b.at)), [state.messages, current])
   const members = useMemo(() => (current ? channelMembers(state, current) : []), [state, current])
-  const [draft, setDraft] = useState<Record<string, string>>({})
-  const bottom = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (current) dispatch({ type: 'readChannel', channelId: current }) }, [current, messages.length, dispatch])
-  useEffect(() => { bottom.current?.scrollIntoView({ block: 'end' }) }, [current, messages.length])
+  const channelPane = useRef<HTMLDivElement>(null)
+  useEffect(()=>{const pane=channelPane.current,selected=pane?.querySelector<HTMLElement>('[aria-current="page"]');if(!pane||!selected)return;const outer=pane.getBoundingClientRect(),inner=selected.getBoundingClientRect();if(inner.top<outer.top)pane.scrollTop+=inner.top-outer.top;else if(inner.bottom>outer.bottom)pane.scrollTop+=inner.bottom-outer.bottom},[current])
   const byTeam = useMemo(() => {
     const m = new Map<string, string[]>()
     for (const id of members) { const t = userById[id]?.teamId ?? ''; m.set(t, [...(m.get(t) ?? []), id]) }
@@ -42,35 +38,22 @@ export function ChatPage({ kind }: { kind: 'project' | 'general' }) {
   if (!current) return <Empty icon={<Lock className="h-6 w-6" />} title="No project chat membership yet." hint="Project team members can access the chat for their project." />
   const canPost = current !== 'announce' || can.perm('announce.post')
   const project = current.startsWith('project:') ? projectById[current.slice(8)] : undefined
-  const send = () => {
-    const text = (draft[current] ?? '').trim()
-    if (!text) return
-    dispatch({ type: 'sendMessage', channelId: current, text })
-    setDraft((d) => ({ ...d, [current]: '' }))
-  }
 
   return (
     <div className="flex flex-col gap-5">
       <PageHeader eyebrow={kind === 'project' ? 'Chat' : 'Organization'} title={kind === 'project' ? 'Project Chat' : 'General Chat'}>
-        {kind === 'project' ? 'Each project has a channel for its team members. Sync, document and write-back updates appear there automatically.' : 'Studio chat and announcements from authorized staff.'}
+        {kind === 'project' ? 'All projects have a dedicated channel. Sync, document and write-back updates appear there automatically.' : 'Studio chat and announcements from authorized staff.'}
       </PageHeader>
 
-      <div className="lg:hidden">
-        <Select value={current} onValueChange={go}>
-          <SelectTrigger id="chat-channel" className="h-10"><SelectValue /></SelectTrigger>
-          <SelectContent>{channels.map((c) => <SelectItem key={c} value={c}>{channelName(store, c)}{unreadIn(c) ? ` (${n(unreadIn(c))} new)` : ''}</SelectItem>)}</SelectContent>
-        </Select>
-      </div>
-
-      <div className="grid min-h-[560px] grid-cols-1 overflow-hidden glass-card lg:h-[calc(100vh-240px)] lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_260px]">
-        <nav className="hidden flex-col border-e bg-foreground/[0.03] lg:flex" aria-label="Channels">
-          <div className="eyebrow px-4 pb-1.5 pt-4">{kind === 'project' ? 'My Projects' : 'Channels'}</div>
-          <div className="flex flex-col gap-0.5 overflow-y-auto px-2 pb-3 thin-scroll">
+      <div className="grid grid-cols-1 overflow-hidden glass-card lg:h-[max(460px,calc(100dvh-240px))] lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_260px]">
+        <nav className="flex min-h-0 min-w-0 flex-col border-b bg-foreground/[0.03] lg:border-b-0 lg:border-e" aria-label="Channels">
+          <div className="eyebrow shrink-0 px-4 pb-1.5 pt-4">{kind === 'project' ? `All Projects (${n(channels.length)})` : 'Channels'}</div>
+          <div ref={channelPane} tabIndex={0} aria-label="Channel list" className="flex min-h-0 max-h-48 flex-col gap-0.5 overflow-y-auto overscroll-y-contain px-2 pb-3 thin-scroll lg:max-h-none lg:flex-1">
             {channels.map((c) => {
               const u = unreadIn(c)
               const Icon = c === 'announce' ? Megaphone : Hash
               return (
-                <button key={c} onClick={() => go(c)} className={cn('flex items-center gap-2 rounded-md px-2.5 py-2 text-start text-[13px]', c === current ? 'bg-background font-semibold shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:bg-accent hover:text-foreground')}>
+                <button key={c} aria-current={c===current?'page':undefined} title={channelName(store,c)} onClick={() => go(c)} className={cn('flex shrink-0 items-center gap-2 rounded-md px-2.5 py-2 text-start text-[13px]', c === current ? 'bg-background font-semibold shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:bg-accent hover:text-foreground')}>
                   <Icon className="h-3.5 w-3.5 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{channelName(store, c)}</span>
                   {c.startsWith('project:') && <span className="mono text-[10px] text-muted-foreground">{c.slice(8)}</span>}
@@ -88,20 +71,12 @@ export function ChatPage({ kind }: { kind: 'project' | 'general' }) {
               <div className="num text-[11.5px] text-muted-foreground">{n(members.length)} members{project ? `, ${project.code}, ${projectTypeLabel(project.type)}` : ''}</div>
             </div>
             {project && <Button size="sm" variant="outline" onClick={() => dispatch({ type: 'nav', nav: { page: 'project', projectId: project.id } })}>Project Page <ArrowUpRight className="h-3.5 w-3.5" /></Button>}
+            {project&&<ProjectChatMembers project={project} className="xl:hidden"/>}
           </header>
-          <div className="min-h-[320px] flex-1 overflow-y-auto px-4 py-3 thin-scroll">
-            {messages.length === 0 && <div className="py-10 text-center text-[13px] text-muted-foreground">No messages yet.</div>}
-            <MessageList messages={messages} />
-            <div ref={bottom} />
-          </div>
-          <div className="border-t p-3">
-            {canPost ? (
-              <MentionInput id={`chat-input-${current}`} value={draft[current] ?? ''} onChange={(v) => setDraft((d) => ({ ...d, [current]: v }))} onSubmit={send} memberIds={members}
-                placeholder={current === 'announce' ? 'Write a studio announcement…' : `Message ${channelName(store, current)}…`} submitLabel={current === 'announce' ? 'Publish' : 'Send'} />
-            ) : (
+          <Conversation key={current} scope={{kind:'channel',id:current}} memberIds={members} disabled={!canPost} focusId={state.nav.messageId}/>
+          {!canPost&&<div className="border-t p-3">
               <div className="flex items-center gap-2 rounded-md bg-foreground/[0.03] px-3 py-2.5 text-[12.5px] text-muted-foreground"><Lock className="h-3.5 w-3.5" /> Only the CEO, manager, project control and system administrator will publish notifications. Use “General Chat” to chat.</div>
-            )}
-          </div>
+          </div>}
         </section>
 
         <aside className="hidden min-h-0 flex-col border-s xl:flex">
@@ -112,7 +87,7 @@ export function ChatPage({ kind }: { kind: 'project' | 'general' }) {
               <div className="max-h-[260px] divide-y overflow-y-auto thin-scroll">{myNotifs.slice(0, 4).map((x) => <NotifItem key={x.id} n={x} compact />)}</div>
             </div>
           )}
-          <div className="flex items-center gap-1.5 px-4 pb-1 pt-3 text-[13px] font-semibold"><Users className="h-3.5 w-3.5" /> Members</div>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 px-4 pb-1 pt-3 text-[13px] font-semibold"><span className="flex items-center gap-1.5"><Users className="h-3.5 w-3.5" /> Members ({n(members.length)})</span>{project&&<ProjectChatMembers project={project}/>}</div>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 thin-scroll">
             {byTeam.map(([tid, ids]) => (
               <div key={tid} className="mt-2">
@@ -135,51 +110,3 @@ export function ChatPage({ kind }: { kind: 'project' | 'general' }) {
   )
 }
 
-function MessageList({ messages }: { messages: ChatMessage[] }) {
-  const { userById, me } = useStore()
-  const { clock, dayLabel } = useFmt()
-  const open = useOpenLink()
-  let lastDay = ''
-  let prev: ChatMessage | undefined
-  return (
-    <div className="flex flex-col">
-      {messages.map((m) => {
-        const day = tehranISO(new Date(m.at))
-        const sep = day !== lastDay
-        lastDay = day
-        const grouped = !sep && prev && !prev.system && !m.system && prev.userId === m.userId && new Date(m.at).getTime() - new Date(prev.at).getTime() < 5 * 60000
-        prev = m
-        const u = m.userId ? userById[m.userId] : undefined
-        return (
-          <div key={m.id}>
-            {sep && (
-              <div className="my-3 flex items-center gap-3 text-[11.5px] text-muted-foreground"><span className="h-px flex-1 bg-border" /><span>{dayLabel(m.at)}</span><span className="h-px flex-1 bg-border" /></div>
-            )}
-            {m.system ? (
-              <div className="my-1.5 flex items-start gap-2 rounded-md bg-foreground/[0.03] px-3 py-2 text-[12.5px] text-muted-foreground">
-                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 flex-1"><RichText text={legacySystemText(m.text)} /></span>
-                {m.link && <button className="shrink-0 text-azure hover:underline" onClick={() => open(m.link)}>View</button>}
-                <span className="num shrink-0 text-[11px]">{clock(m.at)}</span>
-              </div>
-            ) : (
-              <div className={cn('group flex gap-3 rounded-md px-1 hover:bg-foreground/[0.035]/70', grouped ? 'py-0.5' : 'mt-2 py-1', m.mentions.includes(me.id) && 'bg-azure-soft/40')}>
-                <div className="w-8 shrink-0">{!grouped && <Initials user={u} size={32} />}</div>
-                <div className="min-w-0 flex-1">
-                  {!grouped && (
-                    <div className="flex flex-wrap items-baseline gap-x-2">
-                      <span className="text-[13px] font-semibold">{u?.name}</span>
-                      <bdi className="mono text-[11px] text-muted-foreground">@{u?.username}</bdi>
-                      <span className="num text-[11px] text-muted-foreground">{clock(m.at)}</span>
-                    </div>
-                  )}
-                  <div className="whitespace-pre-wrap break-words text-[13.5px] leading-7"><RichText text={m.text} /></div>
-                </div>
-              </div>
-            )}
-          </div>
-        )
-      })}
-    </div>
-  )
-}

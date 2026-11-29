@@ -4,6 +4,7 @@ import { resolveRole } from '../src/lib/accessRoles'
 import { reconcileScores } from './scores'
 import { upgradeManualDocTypes } from './migrations'
 import { reconcileDocumentReviews } from '../src/lib/documentReview'
+import { validMessageFilename,validScope,MESSAGE_HARD_FILE_BYTES,MESSAGE_MAX_FILES } from '../src/lib/messaging'
 import type { State } from '../src/lib/state'
 import { tx, type Db, type Tx } from './db'
 
@@ -72,10 +73,15 @@ export function validateBackup(raw: unknown): Payload {
   if (!users.some(u => u.role === 'ceo' && u.status === 'active' && credentials.has(String(u.id)))) return invalid('no active CEO account with a password')
   const files = new Set<string>()
   for (const f of raw.files) {
-    if (!object(f) || !id(f.id) || files.has(f.id) || !text(f.name,200) || !text(f.mime,100) || !date(f.created_at) || (f.owner !== null && !id(f.owner)) || !Number.isInteger(f.size) || Number(f.size) < 0 || Number(f.size) > 3*1024*1024 || typeof f.data !== 'string' || Buffer.from(f.data,'base64').length !== f.size || Buffer.from(f.data,'base64').toString('base64') !== f.data) return invalid('attachment row')
+    if (!object(f) || !id(f.id) || files.has(f.id) || !text(f.name,200) || !text(f.mime,100) || !date(f.created_at) || (f.owner !== null && !id(f.owner)) || !Number.isInteger(f.size) || Number(f.size) < 0 || Number(f.size) > 24*1024*1024 || typeof f.data !== 'string' || Buffer.from(f.data,'base64').length !== f.size || Buffer.from(f.data,'base64').toString('base64') !== f.data) return invalid('attachment row')
     files.add(f.id)
   }
   const data = Object.fromEntries(COLLECTIONS.map(c => [c, fromEntries(c, by.get(c) ?? [])])) as unknown as Data
+  for(const p of data.projects)if(p.chatMemberIds!==undefined&&(!Array.isArray(p.chatMemberIds)||new Set(p.chatMemberIds).size!==p.chatMemberIds.length||p.chatMemberIds.some(id=>typeof id!=='string'||!data.users.some(u=>u.id===id))))return invalid('project chat membership')
+  for(const message of [...data.messages,...data.comments]){
+    if(message.forwardScope!==undefined&&!validScope(message.forwardScope))return invalid('message forward scope')
+    if(message.files!==undefined&&(!Array.isArray(message.files)||message.files.length>MESSAGE_MAX_FILES||message.files.some(f=>!f||!validMessageFilename(f.name)||typeof f.mime!=='string'||!Number.isInteger(f.size)||f.size<1||f.size>MESSAGE_HARD_FILE_BYTES||typeof f.dataUrl!=='string'||!/^\/api\/files\/(fl-[A-Za-z0-9_-]+)$/.test(f.dataUrl)||!files.has(f.dataUrl.slice('/api/files/'.length)))))return invalid('message attachment linkage')
+  }
   if (!Array.isArray(data.statusSets.office) || !data.statusSets.office.length || !Array.isArray(data.teams) || !data.teams.length) return invalid('required studio configuration')
   const reviewSources=new Set<string>()
   for (const [key,t] of Object.entries(data.tasks)) {

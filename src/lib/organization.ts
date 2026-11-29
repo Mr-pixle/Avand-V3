@@ -7,16 +7,19 @@ export const PHASE_NAMES = { pd: 'PD – Pre-Design', phase1: 'CD – Concept De
 const blankStaff = (): PhaseStaff => ({ designerIds: [], assistantIds: [] })
 export const emptyStaffing = (): Required<Pick<ProjectStaffing, WorkScope>> & ProjectStaffing => ({ pd: blankStaff(), phase1: blankStaff(), sd: blankStaff(), phase2: blankStaff(), revit: blankStaff() })
 export const scopeTeam = (p: Project, scope: WorkScope) => scope === 'pd' ? 'rd' : scope === 'sd' ? p.sdTeamId ?? p.phase1TeamId : scope === 'phase1' ? p.phase1TeamId : p.phase2TeamId
-export const phasePeople = (s: PhaseStaff | undefined) => s ? [...new Set([s.managerId, ...s.designerIds, ...s.assistantIds].filter((id): id is string => !!id))] : []
+export const phaseManagers = (s: PhaseStaff | undefined): string[] => s ? [...new Set(s.managerIds ?? (s.managerId ? [s.managerId] : []))] : []
+export const phasePeople = (s: PhaseStaff | undefined) => s ? [...new Set([...phaseManagers(s), ...s.designerIds, ...s.assistantIds])] : []
 export const projectPeople = (p: Project) => p.staffing ? [...new Set([p.staffing.chiefArchitectId, ...WORK_SCOPES.flatMap((s) => phasePeople(p.staffing![s]))].filter((id): id is string => !!id))] : p.managerId ? [p.managerId] : []
-export const managedScopes = (p: Project | undefined, userId: string): WorkScope[] => p?.staffing ? WORK_SCOPES.filter((s) => p.staffing![s]?.managerId === userId) : []
+export const managedScopes = (p: Project | undefined, userId: string): WorkScope[] => p?.staffing ? WORK_SCOPES.filter((s) => phaseManagers(p.staffing![s]).includes(userId)) : []
+export const rdStaff = (s:PhaseStaff):PhaseStaff => ({...s, designerIds:[], assistantIds:[...new Set([...s.assistantIds,...s.designerIds])]})
 
 /** One-time legacy snapshot. The prior project manager keeps their existing project-wide scope explicitly. */
 export function staffingOf(p: Project, users: User[]): ReturnType<typeof emptyStaffing> {
   if (p.staffing) {
     const { phase2 } = p.staffing
     const revit = p.staffing.revit ?? emptyStaffing().revit
-    return { ...emptyStaffing(), ...p.staffing, pd: p.staffing.pd ?? blankStaff(), sd: p.staffing.sd ?? blankStaff(), phase2: {
+    return { ...emptyStaffing(), ...p.staffing, pd: rdStaff(p.staffing.pd ?? blankStaff()), sd: p.staffing.sd ?? blankStaff(), phase2: {
+      ...(phase2.managerIds !== undefined || revit.managerIds !== undefined ? {managerIds:[...new Set([...phaseManagers(phase2),...phaseManagers(revit)])]} : {}),
       managerId: (p.revitTeamId && p.revitTeamId === p.phase2TeamId ? revit.managerId ?? phase2.managerId : phase2.managerId ?? revit.managerId),
       designerIds: [...new Set([...phase2.designerIds, ...revit.designerIds])],
       assistantIds: [...new Set([...phase2.assistantIds, ...revit.assistantIds])],
@@ -27,6 +30,7 @@ export function staffingOf(p: Project, users: User[]): ReturnType<typeof emptySt
     ...(p.managerId ? { managerId: p.managerId } : {}),
     designerIds: users.filter((u) => u.teamId === scopeTeam(p, scope) && u.status === 'active').map((u) => u.id), assistantIds: [],
   }
+  result.pd=rdStaff(result.pd)
   return result
 }
 
@@ -61,8 +65,9 @@ export function staffingProblem(raw: unknown, users: User[]): string | null {
   for (const scope of WORK_SCOPES) {
     const s = obj[scope] as Record<string, unknown> | undefined
     if (!s && (scope === 'pd' || scope === 'sd')) continue // legacy clients and stored staffing
-    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some((k) => !['managerId', 'designerIds', 'assistantIds'].includes(k))) return "The structure of the members of the phase is invalid."
+    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some((k) => !['managerId', 'managerIds', 'designerIds', 'assistantIds'].includes(k))) return "The structure of the members of the phase is invalid."
     if (s.managerId != null && !valid(s.managerId)) return "The manager must be defined by the users."
+    if (s.managerIds !== undefined && (scope === 'pd' || !Array.isArray(s.managerIds) || s.managerIds.some(id=>!valid(id)) || new Set(s.managerIds).size!==s.managerIds.length)) return 'Select valid, distinct managers.'
     for (const key of ['designerIds', 'assistantIds']) {
       const ids = s[key]
       if (!Array.isArray(ids) || ids.length > users.length || ids.some((id) => !valid(id)) || new Set(ids).size !== ids.length) return "The list of phase members is invalid or repetitive."

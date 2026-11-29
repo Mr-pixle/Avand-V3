@@ -34,6 +34,8 @@ export interface Project {
   staffing?: ProjectStaffing
   revitTeamId?: string
   teamIds?: string[]
+  /** Undefined keeps the default access; an explicit list restricts this project's chat. */
+  chatMemberIds?:string[]
   coverImage?: string | null
   areaM2?: number | null
   location?: string | null
@@ -50,7 +52,7 @@ export interface Project {
 
 export type WorkScope = 'pd' | 'phase1' | 'sd' | 'phase2' | 'revit'
 export type ProjectStage = 'studies' | 'concept' | 'phase1_execution' | 'municipality' | 'coordination' | 'interior' | 'phase2_preliminary' | 'phase2'
-export interface PhaseStaff { managerId?: string; designerIds: string[]; assistantIds: string[] }
+export interface PhaseStaff { managerId?: string; managerIds?: string[]; designerIds: string[]; assistantIds: string[] }
 export type ProjectStaffing = Record<'phase1' | 'phase2' | 'revit', PhaseStaff> & Partial<Record<'pd' | 'sd', PhaseStaff>> & { chiefArchitectId?: string }
 
 export interface Task {
@@ -155,21 +157,23 @@ export interface AuditEntry {
   text: string
 }
 
-export type NotifKind = 'reminder' | 'assign' | 'status' | 'mention' | 'comment' | 'sync' | 'announce' | 'account' | 'due' | 'plan' | 'review' | 'points' | 'worklog' | 'request' | 'timesheet'
+export type NotifKind = 'reminder' | 'assign' | 'status' | 'mention' | 'comment' | 'message' | 'sync' | 'announce' | 'account' | 'due' | 'plan' | 'review' | 'points' | 'worklog' | 'request' | 'timesheet'
 export type NotifLink =
-  | { type: 'task'; id: string }
+  | { type: 'task'; id: string; messageId?: string }
   | { type: 'project'; id: string }
-  | { type: 'chat'; channelId: string }
+  | { type: 'chat'; channelId: string; messageId?: string }
   | { type: 'page'; page: string; requestId?: string }
 export interface Notification {
   id: string; userId: string; at: string; kind: NotifKind; title: string; body?: string
   actorId?: string; link?: NotifLink; read: boolean
 }
 
-export interface Comment { id: string; taskId: string; userId: string; at: string; text: string; mentions: string[] }
+export interface MessageFile { name:string; mime:string; size:number; dataUrl:string }
+export interface MessageExtras { files?:MessageFile[]; replyTo?:string; forwarded?:boolean; forwardScope?:{kind:'channel'|'task';id:string}; editedAt?:string; deletedAt?:string; pinnedAt?:string; pinnedBy?:string; reactions?:Record<string,string[]> }
+export interface Comment extends MessageExtras { id: string; taskId: string; userId: string; at: string; text: string; mentions: string[] }
 
 /** Channel ids: 'general', 'announce', or `project:<projectId>` */
-export interface ChatMessage {
+export interface ChatMessage extends MessageExtras {
   id: string; channelId: string; userId: string | null; at: string; text: string; mentions: string[]
   system?: boolean; link?: NotifLink
 }

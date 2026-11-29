@@ -2,7 +2,7 @@ import { TeamName } from '@/components/ItemIcon'
 import { supervisionStatuses,supervisionStatus } from '@/lib/supervision'
 import { SupervisionStatusSelect } from './SupervisionWorkflow'
 import { TaskStageFields } from './ProjectStages'
-import { taskScope, scopeTeam, SCOPE_FA } from '@/lib/organization'
+import { taskScope, scopeTeam, SCOPE_FA, phaseManagers } from '@/lib/organization'
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDown, CheckCircle2, CornerDownLeft, FileSpreadsheet, History, Link2, Lock, MapPin, MessageSquare, Pencil, Play, Plus, RotateCcw, Send, Sparkles, Undo2, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -23,7 +23,7 @@ import { toAllocations, type Resource } from '@/lib/planning'
 import { TODAY } from '@/lib/seed'
 import type { FlowState, Priority, Task, TaskType, User } from '@/lib/types'
 import { Initials, JalaliDateField, ProgressRing, StatusPill } from './common'
-import { MentionInput, RichText } from './Mention'
+import { Conversation } from './Conversation'
 import { AttachmentList, FilePicker, FlowPill, PRIORITY_FA, PriorityChip, TYPE_FA, UserSelect } from './FlowViews'
 
 const KIND_FA: Record<string, string> = { phase: 'Phase', stage: 'Stage', group: 'Group', doctype: 'Doc Type', document: 'Document', manual: 'New Manual Task', supervision: "Site Supervision Task", internal: "Team Task", finadmin: "Finance and Administration Task" }
@@ -77,9 +77,11 @@ function DrawerBody({ t }: { t: Task }) {
   const ip = t.internalProjectId ? state.internalProjects.find((p) => p.id === t.internalProjectId) : undefined
   const flowShown: FlowState | null = isFlowTask(t) ? flowOf(t) : t.flow === 'in_review' || t.flow === 'rework' ? t.flow : null
   const close = () => dispatch({ type: 'openTask', id: null })
-  const [tab, setTab] = useState<SecId>('a')
+  const messageFocus=state.nav.messageId&&state.comments.some(c=>c.taskId===t.id&&c.id===state.nav.messageId)
+  const [tab, setTab] = useState<SecId>(messageFocus?'f':'a')
   const [archiveConfirm,setArchiveConfirm]=useState(false)
   const panel = useRef<HTMLDivElement>(null)
+  useEffect(()=>{if(messageFocus)setTab('f')},[messageFocus,state.nav.messageId])
   const selectTab = (value: SecId) => { setTab(value); if (panel.current) panel.current.scrollTop = 0 }
   return (
     <DetailTab.Provider value={tab}><div className="flex min-h-0 flex-1 flex-col">
@@ -181,7 +183,7 @@ function ParentBody({ t }: { t: Task }) {
   return (
     <>
       <Section id="a"><dl className="grid grid-cols-2 gap-3"><Field label="ID">{t.id}</Field><Field label="Title">{t.name}</Field><Field label="Project">{store.projectById[t.projectId]?.name ?? t.projectId}</Field>{phase && <Field label="Phase">{SCOPE_FA[phase]}</Field>}{t.description && <Field label="Description">{t.description}</Field>}</dl></Section>
-      <Section id="b"><dl className="grid grid-cols-2 gap-3">{phase && store.projectById[t.projectId] && <Field label="Responsible team"><TeamName team={store.teamById[scopeTeam(store.projectById[t.projectId], phase)]} /></Field>}<Field label="Project manager">{store.userById[store.projectById[t.projectId]?.staffing?.[phase ?? 'phase1']?.managerId ?? store.projectById[t.projectId]?.managerId ?? '']?.name ?? 'Unassigned'}</Field></dl></Section>
+      <Section id="b"><dl className="grid grid-cols-2 gap-3">{phase && store.projectById[t.projectId] && <Field label="Responsible team"><TeamName team={store.teamById[scopeTeam(store.projectById[t.projectId], phase)]} /></Field>}<Field label="Project managers">{(phaseManagers(store.projectById[t.projectId]?.staffing?.[phase??'phase1']).map(id=>store.userById[id]?.name).filter(Boolean).join(', ') || store.userById[store.projectById[t.projectId]?.managerId??'']?.name) ?? 'Unassigned'}</Field></dl></Section>
       <Section id="c"><dl className="grid grid-cols-2 gap-3"><Field label="Estimation">{n(r?.est ?? 0)} h</Field><Field label="Date range">{d(r?.start)} – {d(r?.due)}</Field></dl></Section>
       <Section id="d">
         <h3 className="mb-3 text-[13px] font-semibold">Roll-up of subheadings</h3>
@@ -394,7 +396,7 @@ function SectionB({ t, plan }: { t: Task; plan?: Plan }) {
   return (
     <Section id="b" aside={!manage ? <LockNote text={lockText} /> : undefined}>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {project && taskScope(state.tasks,t) && <><div><div className="eyebrow">Responsible team</div><TeamName team={teamById[scopeTeam(project,taskScope(state.tasks,t)!)]} /></div><PersonLine label="Project manager" user={userById[project.staffing?.[taskScope(state.tasks,t)!]?.managerId ?? project.managerId ?? '']} empty="Unassigned" /></>}
+        {project && taskScope(state.tasks,t) && <><div><div className="eyebrow">Responsible team</div><TeamName team={teamById[scopeTeam(project,taskScope(state.tasks,t)!)]} /></div><div><div className="eyebrow">Project managers</div>{phaseManagers(project.staffing?.[taskScope(state.tasks,t)!]).map(id=>userById[id]?.name).filter(Boolean).join(', ')||userById[project.managerId??'']?.name||'Unassigned'}</div></>}
         {t.kind==='supervision'&&project&&<div className="sm:col-span-2"><Label>Responsible Team</Label><Select value={t.assigneeTeamId??(t.assigneeUserId?userById[t.assigneeUserId]?.teamId:undefined)??'none'} disabled={!manage||f==='closed'||f==='in_review'} onValueChange={v=>{if(v!=='none')dispatch({type:'flow',taskId:t.id,op:'assignTeam',assigneeId:v})}}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none" disabled>Unassigned</SelectItem>{state.teams.filter(tm=>!tm.archived&&(t.reviewSourceTaskId?tm.kind==='supervision':projectTeams(project).includes(tm.id))).map(tm=><SelectItem key={tm.id} value={tm.id}>{tm.name}</SelectItem>)}</SelectContent></Select></div>}
         {flow ? (
           <div className="sm:col-span-2">
@@ -925,37 +927,12 @@ function SectionE({ t }: { t: Task }) {
 
 // ---------------- F. Discussion & history ----------------
 function CommentsSection({ t }: { t: Task }) {
-  const { state, dispatch, userById, me } = useStore()
-  const { time, clock } = useFmt()
-  const [text, setText] = useState('')
-  const list = state.comments.filter((c) => c.taskId === t.id).sort((a, b) => a.at.localeCompare(b.at))
-  const send = () => {
-    if (!text.trim()) return
-    dispatch({ type: 'addComment', taskId: t.id, text: text.trim() })
-    const tagged = (text.match(/@[a-z0-9._-]+/gi) ?? []).length
-    setText('')
-    toast.success("Comments are registered", { description: tagged ? "Members of the tag will be notified." : undefined })
-  }
+  const {state}=useStore()
+  const active=useContext(DetailTab)==='f'
   return (
     <div>
-      <h4 className="mb-3 flex items-center gap-1.5 text-[12.5px] font-semibold"><MessageSquare className="h-4 w-4" /> Category: Comments</h4>
-      {list.length > 0 && (
-        <ul className="mb-3 flex flex-col gap-3">
-          {list.map((c) => {
-            const u = userById[c.userId]
-            return (
-              <li key={c.id} className={cn('flex gap-2.5 rounded-lg p-1.5', c.mentions.includes(me.id) && 'bg-azure-soft/40')}>
-                <Initials user={u} size={28} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline gap-x-2 text-[12px]"><span className="font-semibold">{u?.name}</span><bdi className="mono text-[11px] text-muted-foreground">@{u?.username}</bdi><span className="num text-[11px] text-muted-foreground">{time(c.at)}, {clock(c.at)}</span></div>
-                  <div className="mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-6"><RichText text={c.text} /></div>
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      <MentionInput id={`comment-${t.id}`} value={text} onChange={setText} onSubmit={send} placeholder="Write a comment; to announce to the colleague, write her @ID" submitLabel="Submit" />
+      <h4 className="mb-3 flex items-center gap-1.5 text-[12.5px] font-semibold"><MessageSquare className="h-4 w-4" /> Comments</h4>
+      <Conversation key={t.id} compact scope={{kind:'task',id:t.id}} focusId={active&&state.comments.some(c=>c.taskId===t.id&&c.id===state.nav.messageId)?state.nav.messageId:undefined}/>
     </div>
   )
 }

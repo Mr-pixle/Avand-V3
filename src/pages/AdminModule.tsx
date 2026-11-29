@@ -1,4 +1,6 @@
 import { TeamActivity } from '@/components/TeamActivity'
+import { useOfficeReport } from '@/lib/useOfficeReport'
+import { officeReportAll, officeReportUser } from '@/lib/officeReport'
 // Administrative module pages: my requests, timesheet, approver inbox, administrative reports.
 import { useMemo, useState } from 'react'
 import { AlertTriangle, CalendarCheck2, ChevronLeft, ChevronRight, Download, Inbox, LogIn, LogOut, Lock, Plus, Settings2, Trash2 } from 'lucide-react'
@@ -247,7 +249,11 @@ type Tab = 'attendance' | 'hours' | 'overtime' | 'requests' | 'handling' | 'ops'
 const REQ_KIND_ALL = 'all'
 
 export function AdminReportsPage() {
-  const { state, can, activeUsers, teamById, userById } = useStore()
+  const { state, can, me, activeUsers, teamById, userById } = useStore()
+  const report=useOfficeReport()
+  const reportUsers=activeUsers.filter(u=>report?.memberIds.includes(u.id)&&officeReportUser(state,me,u.id))
+  const reportTeams=state.teams.filter(t=>officeReportAll(state,me)||t.id===me.teamId)
+  const operations=officeReportAll(state,me)&&can.perm('timesheet.close')
   const { d, digits, n, time } = useFmt()
   const h = useHM()
   const [tab, setTab] = useState<Tab | 'activity'>('activity')
@@ -257,20 +263,18 @@ export function AdminReportsPage() {
   const [openId, setOpenId] = useState<string | null>(null)
   const [dayOpen, setDayOpen] = useState<{ userId: string; date: string } | null>(null)
   const holidays = useMemo(() => new Set(state.holidays.map((x) => x.date)), [state.holidays])
-  if (!can.perm('admin.reports')) return <Empty icon={<Lock className="h-6 w-6" />} title="Office reports are available to the CEO, Project Controls and the Office Manager." />
-
-  const userOk = (uid: string) => (f.user === 'all' || uid === f.user) && (f.team === 'all' || userById[uid]?.teamId === f.team)
+  const userOk = (uid: string) => !!report?.memberIds.includes(uid)&&officeReportUser(state,me,uid)&&(f.user === 'all' || uid === f.user) && (f.team === 'all' || userById[uid]?.teamId === f.team)
   const dateOk = (x: string) => (!f.from || x >= f.from) && (!f.to || x <= f.to)
-  const days = Object.values(state.timesheets).filter((x) => userOk(x.userId) && dateOk(x.date)).sort((a, b) => b.date.localeCompare(a.date) || (userById[a.userId]?.name ?? '').localeCompare(userById[b.userId]?.name ?? ''))
-  const ot = overtimeIndex(state.adminRequests)
+  const days = (report?.timesheets??[]).filter((x) => userOk(x.userId) && dateOk(x.date)).sort((a, b) => b.date.localeCompare(a.date) || (userById[a.userId]?.name ?? '').localeCompare(userById[b.userId]?.name ?? ''))
+  const ot = overtimeIndex(report?.requests??[])
   const reqDate = (r: AdminRequest) => r.overtime?.date ?? r.leave?.from ?? r.other?.date ?? r.createdAt.slice(0, 10)
-  const reqs = state.adminRequests.filter((r) => userOk(r.userId) && dateOk(reqDate(r)) && (f.kind === 'all' || r.kind === f.kind) && (f.status === 'all' || r.status === f.status))
+  const reqs = (report?.requests??[]).filter((r) => userOk(r.userId) && dateOk(reqDate(r)) && (f.kind === 'all' || r.kind === f.kind) && (f.status === 'all' || r.status === f.status))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   const name = (uid: string) => userById[uid]?.name ?? ''
   const tabs: { value: Tab | 'activity'; label: string }[] = [
     { value: 'activity', label: 'Team Activity' },
     { value: 'attendance', label: 'Clock In and Out' }, { value: 'hours', label: 'Worked Hours' }, { value: 'overtime', label: 'Overtime' },
-    { value: 'requests', label: 'Requests' }, { value: 'handling', label: 'Processing' }, ...(can.perm('timesheet.close') ? [{ value: 'ops' as Tab, label: 'Office Operations' }] : []),
+    { value: 'requests', label: 'Requests' }, { value: 'handling', label: 'Processing' }, ...(operations ? [{ value: 'ops' as Tab, label: 'Office Operations' }] : []),
   ]
   const th = (labels: string[]) => <thead className="border-b bg-foreground/[0.03] text-[11px] text-muted-foreground"><tr>{labels.map((x) => <th key={x} className="whitespace-nowrap px-3 py-2 text-start font-medium">{x}</th>)}</tr></thead>
   const td = 'whitespace-nowrap px-3 py-1.5'
@@ -283,10 +287,10 @@ export function AdminReportsPage() {
       <div className="flex flex-wrap items-end gap-2" role="group" aria-label="Filters">
         <div><Label htmlFor="ar-team" className="eyebrow">Department</Label>
           <Select value={f.team} onValueChange={(v) => setF({ ...f, team: v, user: 'all' })}><SelectTrigger id="ar-team" className="mt-1 h-9 w-[150px]"><SelectValue /></SelectTrigger>
-            <SelectContent><SelectItem value="all">All Departments</SelectItem>{state.teams.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent></Select></div>
+            <SelectContent><SelectItem value="all">All Departments</SelectItem>{reportTeams.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent></Select></div>
         <div><Label htmlFor="ar-user" className="eyebrow">User</Label>
           <Select value={f.user} onValueChange={(v) => setF({ ...f, user: v })}><SelectTrigger id="ar-user" className="mt-1 h-9 w-[170px]"><SelectValue /></SelectTrigger>
-            <SelectContent className="max-h-72"><SelectItem value="all">All Users</SelectItem>{activeUsers.filter((u) => f.team === 'all' || u.teamId === f.team).map((u) => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}</SelectContent></Select></div>
+            <SelectContent className="max-h-72"><SelectItem value="all">All Users</SelectItem>{reportUsers.filter((u) => f.team === 'all' || u.teamId === f.team).map((u) => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}</SelectContent></Select></div>
         {tab !== 'activity' && <><div><Label htmlFor="ar-from" className="eyebrow">From</Label><div className="mt-1 w-[140px]"><JalaliDateField id="ar-from" value={f.from} onChange={(v) => setF({ ...f, from: v })} placeholder="Start date" /></div></div>
         <div><Label htmlFor="ar-to" className="eyebrow">To</Label><div className="mt-1 w-[140px]"><JalaliDateField id="ar-to" value={f.to} onChange={(v) => setF({ ...f, to: v })} placeholder="Today" /></div></div></>}
         {(tab === 'requests' || tab === 'handling') && <>
@@ -448,10 +452,10 @@ export function AdminReportsPage() {
         )
       })()}
 
-      {tab === 'ops' && <OfficeOps />}
+      {tab === 'ops' && operations && <OfficeOps />}
 
-      <RequestDialog id={openId} onClose={() => setOpenId(null)} />
-      {dayOpen && <DayDialog userId={dayOpen.userId} date={dayOpen.date} onClose={() => setDayOpen(null)} onRequest={() => undefined} />}
+      <RequestDialog id={openId} onClose={() => setOpenId(null)} reportRequests={reqs} />
+      {dayOpen && userOk(dayOpen.userId) && <DayDialog userId={dayOpen.userId} date={dayOpen.date} onClose={() => setDayOpen(null)} onRequest={() => undefined} reportDay={days.find(d=>d.userId===dayOpen.userId&&d.date===dayOpen.date)} reportRequests={report?.requests??[]} />}
     </div>
   )
 }

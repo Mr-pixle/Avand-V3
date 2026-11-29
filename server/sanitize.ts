@@ -13,6 +13,8 @@ export const CLIENT_ACTIONS = new Set([
   'classifyTasks', 'teamAdd', 'teamUpdate', 'teamArchive', 'teamMember',
   'approveUser', 'rejectUser', 'addUser', 'updateUser',
   'setStatus', 'savePlan', 'addTask', 'addComment', 'sendMessage', 'readNotifs', 'readChannel', 'review',
+  'messageSend','messageManage','messageUnread',
+  'projectChatMembers',
   'addHoliday', 'removeHoliday', 'addLeave', 'removeLeave',
   'statusAdd', 'statusUpdate', 'statusDelete', 'statusOverride', 'statusInherit',
   'projectAdd', 'projectUpdate', 'projectCategory', 'projectLifecycle', 'createFlowTask', 'flow', 'updateTask', 'finTaskArchive', 'addAttachments', 'setActual',
@@ -64,6 +66,12 @@ export function prepare(raw: unknown, me: User, tasks: Record<string, Task>): Pr
   if (!CLIENT_ACTIONS.has(raw.type)) throw new Rejected("This operation is not accepted from the browser.")
   const a = { ...raw } as O
   switch (a.type) {
+    case 'projectChatMembers': return {action:pick(a,['type','id','memberIds']) as unknown as Action}
+    case 'sendMessage': return {action:pick(a,['type','channelId','text']) as unknown as Action}
+    case 'addComment': return {action:pick(a,['type','taskId','text']) as unknown as Action}
+    case 'messageSend': return {action:pick(a,['type','scope','id','text','files','replyTo','forward']) as unknown as Action}
+    case 'messageManage': return {action:pick(a,['type','scope','id','op','text','emoji','value']) as unknown as Action}
+    case 'messageUnread': return {action:pick(a,['type','scope','id']) as unknown as Action}
     case 'finTaskArchive': return {action:pick(a,['type','taskId','archived']) as unknown as Action}
     case 'taskScoreOverride': return {action:pick(a,['type','taskId','value','reason']) as unknown as Action}
     case 'supervisionStatus': return {action:pick(a,['type','taskId','statusId']) as unknown as Action}

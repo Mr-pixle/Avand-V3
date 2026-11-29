@@ -9,7 +9,7 @@ import { activityStatus, TeamActivity } from '@/components/TeamActivity'
 import { useFmt, useStore } from '@/lib/store'
 import { addDays, startOfWeek } from '@/lib/jalali'
 import { projectProgress } from '@/lib/projectProgress'
-import { staffingOf, WORK_SCOPES } from '@/lib/organization'
+import { staffingOf, WORK_SCOPES, phaseManagers } from '@/lib/organization'
 import { isFlowTask } from '@/lib/domain'
 import { TODAY } from '@/lib/seed'
 import type { Project, Task } from '@/lib/types'
@@ -110,10 +110,10 @@ function ProjectPortfolio({ entries, progress }: { entries: ReturnType<typeof pr
   return <section className="glass-card relative min-w-0">
     <header className="studio-panel-header"><h2 className="studio-heading">Project Portfolio</h2><button className="studio-link" onClick={() => dispatch({ type: 'nav', nav: { page: 'projects' } })}>View all <ArrowRight className="size-4" /></button></header>
     {!entries.length ? <p className="studio-empty">No projects to show.</p> : <><div ref={portfolio} className="studio-portfolio thin-scroll p-4 pt-3">
-      {entries.map(({ project, start, due }) => {
+      {entries.slice(0,4).map(({ project, start, due }) => {
         const value = progress.get(project.id) ?? null
         const staffing = staffingOf(project, state.users)
-        const managers = project.managerId ? [project.managerId] : WORK_SCOPES.flatMap((scope) => staffing[scope].managerId ?? [])
+        const managers = [...(project.managerId?[project.managerId]:[]), ...WORK_SCOPES.flatMap(scope=>phaseManagers(staffing[scope]))]
         const leadNames = [...new Set(managers)].flatMap((id) => userById[id]?.name ?? []).join(', ')
         const openProject = () => dispatch({ type: 'nav', nav: { page: 'project', projectId: project.id } })
         return <article key={project.id} className="glass-item is-interactive relative min-w-0 overflow-hidden rounded-xl">

@@ -4,7 +4,8 @@ import { ChevronDown } from 'lucide-react'
 import { Initials, Bar } from '@/components/common'
 import { isFlowTask, statusOf, taskProgress } from '@/lib/domain'
 import { TODAY } from '@/lib/seed'
-import { has } from '@/lib/policy'
+import { useOfficeReport } from '@/lib/useOfficeReport'
+import { officeReportUser } from '@/lib/officeReport'
 import { useFmt, useStore, type State } from '@/lib/store'
 import type { Task } from '@/lib/types'
 
@@ -20,15 +21,17 @@ export function TeamActivity({ compact = false, onViewAll, teamId, userId }: { c
   const { state, me, activeUsers, workItems, dispatch, teamById, can } = useStore()
   const { dShort, n, pct } = useFmt()
   const [showAll, setShowAll] = useState(false)
+  const report=useOfficeReport()
+  const allowedTasks=new Set(report?.taskIds??[])
   const tasksByPerson = new Map<string, Task[]>()
   const tasks = [...workItems, ...Object.values(state.tasks).filter((task) => isFlowTask(task) && can.viewTask(task))]
   for (const task of tasks) {
-    if (task.removedFromMdr || !task.assigneeUserId) continue
+    if (!allowedTasks.has(task.id) || task.removedFromMdr || !task.assigneeUserId) continue
     const assigned = tasksByPerson.get(task.assigneeUserId) ?? []
     assigned.push(task)
     tasksByPerson.set(task.assigneeUserId, assigned)
   }
-  const members = activeUsers.filter((user) => user.id === me.id || user.teamId === me.teamId || has(me, 'plan.all') || has(me, 'admin.reports') || tasksByPerson.has(user.id))
+  const members = activeUsers.filter(user=>report?.memberIds.includes(user.id)&&officeReportUser(state,me,user.id))
     .filter((user) => (!teamId || user.teamId === teamId) && (!userId || user.id === userId))
     .sort((a, b) => (tasksByPerson.get(b.id)?.length ?? 0) - (tasksByPerson.get(a.id)?.length ?? 0) || a.name.localeCompare(b.name))
   const visibleMembers = compact && !showAll ? members.slice(0, 3) : members

@@ -1,7 +1,7 @@
 import { standardTeams } from '../src/lib/brand'
 import { diffData, getMeta, loadData, setMeta, tx, writeChanges, type Db } from './db'
 import { PROJECT_STAGES, taskStage } from '../src/lib/projectProgress'
-import { staffingOf, taskScope, ensureProjectPhases } from '../src/lib/organization'
+import { staffingOf, taskScope, ensureProjectPhases, rdStaff } from '../src/lib/organization'
 import type { Data } from '../src/lib/collections'
 import type { WorkScope } from '../src/lib/types'
 import { statusesFor } from '../src/lib/domain'
@@ -19,7 +19,8 @@ export function upgradeManualDocTypes(data: Data): Data {
     if (statusId !== t.statusId || workScope !== t.workScope || projectStage !== t.projectStage || reporterId !== t.reporterId)
       tasks[t.id] = { ...t, statusId, workScope, projectStage, reporterId }
   }
-  return { ...data, tasks }
+  const projects=data.projects.map(p=>p.staffing?.pd?.designerIds.length?{...p,staffing:{...p.staffing,pd:rdStaff(p.staffing.pd)}}:p)
+  return { ...data, tasks, projects }
 }
 
 export async function migrateManualDocTypes(db: Db) {

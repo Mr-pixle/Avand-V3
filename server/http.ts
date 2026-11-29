@@ -21,6 +21,9 @@ import type { Jobs } from './jobs'
 import { filesOf, prepare, Rejected } from './sanitize'
 import { deltaOf, sentOf, viewOf, type Sent } from './view'
 import { BackupError, backupPassphrase, backupSummary, exportBackup, MAX_BACKUP_BYTES, openBackup, restoreBackup } from './backup'
+import { officeReportData } from '../src/lib/officeReport'
+import { MESSAGE_TOTAL_BYTES,canDownloadMessageFile } from '../src/lib/messaging'
+import { messageFileLimit,validateMessageFile,messageInlineMime } from './messageFiles'
 
 export interface AppConfig {
   core: Core; jobs: Jobs; db: Db
@@ -28,6 +31,7 @@ export interface AppConfig {
   secureCookies: boolean
   syncEveryHours: number; writebackDelaySec: number; schedule: boolean
   version: string
+  messageFileMB?:number
 }
 
 class HttpError extends Error {
@@ -42,7 +46,7 @@ const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.woff': 'font/woff', '.jpeg': 'image/jpeg', '.avif': 'image/avif', '.gif': 'image/gif', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json',
 }
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string | string[]> = {}) {
   const data = Buffer.from(JSON.stringify(body))
@@ -71,9 +75,9 @@ export function createApp(cfg: AppConfig) {
   const views = new Map<string, { token: string; sent: Sent; at: number }>()
   let backupBusy = false, restoring = false, activeRequests = 0
 
-  const serverInfo = (me: User) => (has(me, 'control.section') ? {
+  const serverInfo = (me: User) => ({messageFileBytes:messageFileLimit(cfg.messageFileMB),...(has(me, 'control.section') ? {
     google: { configured: !!jobs.googleEmail, email: jobs.googleEmail }, syncEveryHours: cfg.schedule ? cfg.syncEveryHours : 0, writebackDelaySec: cfg.writebackDelaySec,
-  } : {})
+  } : {})})
 
   async function auth(req: IncomingMessage) {
     const token = parseCookies(req.headers.cookie)[COOKIE]
@@ -160,17 +164,20 @@ export function createApp(cfg: AppConfig) {
     if (!files) return { action, rows: [] as { id: string; name: string; mime: string; size: number; data: Buffer }[] }
     if (files.length > MAX_FILES) throw new Rejected(`Maximum ${MAX_FILES} files per time.`)
     const rows: { id: string; name: string; mime: string; size: number; data: Buffer }[] = []
+    const communication=action.type==='messageSend'
     const out = files.map((f) => {
       const m = /^data:([\w.+-]+\/[\w.+-]+)?(;[^,]*)?;base64,([A-Za-z0-9+/=\s]*)$/.exec(String(f?.dataUrl ?? ''))
       if (!m) throw new Rejected("The file is invalid.")
       const data = Buffer.from(m[3], 'base64')
-      if (data.length > MAX_FILE) throw new Rejected("The maximum file size is 3 MB.")
+      if (data.length > (communication?messageFileLimit(cfg.messageFileMB):MAX_FILE)) throw new Rejected("The maximum file size was exceeded.")
       const id = `fl-${randomBytes(12).toString('base64url')}`
+      const mime = communication?validateMessageFile(f.name,data,messageFileLimit(cfg.messageFileMB)):String(m[1] ?? f.mime ?? 'application/octet-stream').slice(0, 100)
       const name = String(f.name ?? 'file').slice(0, 200)
-      const mime = String(m[1] ?? f.mime ?? 'application/octet-stream').slice(0, 100)
+      if(communication&&(data.toString('base64')!==m[3]||f.size!==data.length))throw new Rejected('Invalid file encoding or size.')
       rows.push({ id, name, mime, size: data.length, data })
       return { name, mime, size: data.length, dataUrl: `/api/files/${id}` }
     })
+    if(communication&&rows.reduce((n,f)=>n+f.size,0)>MESSAGE_TOTAL_BYTES)throw new Rejected('Maximum total message file size is 24 MB.')
     return { action: { ...action, files: out } as Action, rows }
   }
 
@@ -189,13 +196,13 @@ export function createApp(cfg: AppConfig) {
       return send(res, 403, { ok: false, denial: e.message })
     }
     const { action, newPassword, files } = prepared
-    const out = await core.dispatch(me.id, action, async (c) => {
+    const out = await core.dispatch(me.id, action, async (c,next) => {
       if (action.type === 'docDelete' || (action.type === 'docSave' && action.files?.length)) {
         const oldUrl = core.state.documents[action.id]?.file.dataUrl
         const oldId = oldUrl && /^\/api\/files\/(fl-[A-Za-z0-9_-]+)$/.exec(oldUrl)?.[1]
         if (oldId) await c.query('DELETE FROM files WHERE id = $1', [oldId])
       }
-      for (const f of files) await c.query('INSERT INTO files (id, name, mime, size, data, owner) VALUES ($1, $2, $3, $4, $5, $6)', [f.id, f.name, f.mime, f.size, f.data, me.id])
+      for (const f of files) {if(action.type==='messageSend'&&![...next.messages,...next.comments].some(m=>m.id===action.id&&m.files?.some(x=>x.dataUrl===`/api/files/${f.id}`)))continue;await c.query('INSERT INTO files (id, name, mime, size, data, owner) VALUES ($1, $2, $3, $4, $5, $6)', [f.id, f.name, f.mime, f.size, f.data, me.id])}
       if (newPassword) await setPassword(c, newPassword.userId, newPassword.password)
       // an account that is disabled or rejected is signed out everywhere at once
       const a = action as { type: string; id?: string; patch?: Partial<User> }
@@ -304,18 +311,24 @@ export function createApp(cfg: AppConfig) {
     const att = s.attachments.find((a) => a.dataUrl === url)
     const reqOf = att ? undefined : s.adminRequests.find((r) => r.files.some((f) => f.dataUrl === url))
     const doc = Object.values(s.documents).some(d => d.file.dataUrl === url)
-    const allowed = (doc && has(me, 'library.view')) || (att ? !!s.tasks[att.taskId] && canViewTask(s, me, s.tasks[att.taskId]) : reqOf ? canSeeRequest(me, reqOf) : false)
+    const messageAllowed=canDownloadMessageFile(s,me,url)
+    const allowed = messageAllowed||(doc && has(me, 'library.view')) || (att ? !!s.tasks[att.taskId] && canViewTask(s, me, s.tasks[att.taskId]) : reqOf ? canSeeRequest(me, reqOf) : false)
     if (!allowed) return send(res, 404, { ok: false, error: "No file found." })
     const r = await db.query<{ name: string; mime: string; data: Buffer }>('SELECT name, mime, data FROM files WHERE id = $1', [id])
     const f = r.rows[0]
     if (!f) return send(res, 404, { ok: false, error: "No file found." })
-    const inline = !doc && INLINE.has(f.mime)
-    res.writeHead(200, {
-      'content-type': inline ? f.mime : 'application/octet-stream', 'content-length': f.data.length,
+    const inline = !doc && (messageAllowed?messageInlineMime(f.mime):INLINE.has(f.mime))
+    const audio=messageAllowed&&f.mime.startsWith('audio/'),range=audio&&typeof req.headers.range==='string'?/^bytes=(\d+)-(\d*)$/.exec(req.headers.range):null
+    const start=range?Number(range[1]):0,end=range?Math.min(f.data.length-1,range[2]?Number(range[2]):f.data.length-1):f.data.length-1
+    if(range&&(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start>end||start>=f.data.length)){res.writeHead(416,{'content-range':`bytes */${f.data.length}`});res.end();return}
+    const payload=range?f.data.subarray(start,end+1):f.data
+    res.writeHead(range?206:200, {
+      'content-type': inline ? f.mime : 'application/octet-stream', 'content-length': payload.length,
+      ...(audio?{'accept-ranges':'bytes'}:{}),...(range?{'content-range':`bytes ${start}-${end}/${f.data.length}`}:{ }),
       'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-      'cache-control': 'private, no-store', 'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+      'cache-control': 'private, no-store', 'x-content-type-options':'nosniff', 'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
     })
-    res.end(f.data)
+    res.end(payload)
   }
 
   async function onSync(req: IncomingMessage, res: ServerResponse, projectId: string | null) {
@@ -400,6 +413,7 @@ export function createApp(cfg: AppConfig) {
             && (!from || !!r.actualFinish && r.actualFinish >= from) && (!to || !!r.actualFinish && r.actualFinish <= to))
           return send(res, 200, scoreReport(rows, q.get('period') === 'month' ? 'month' : 'week'))
         }
+        if (m === 'GET' && p === '/api/office/report') { const {me}=await need(req); return send(res,200,officeReportData(core.state,me)) }
         if (m === 'GET' && p === '/api/state') return await onState(req, res, url)
         if (m === 'GET' && p === '/api/events') { await need(req); return onEvents(req, res) }
         if (m === 'POST' && p === '/api/action') return await onAction(req, res)

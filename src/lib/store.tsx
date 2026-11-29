@@ -88,7 +88,7 @@ function useStoreValue() {
   const pageAllowed = (p: Page) =>
     (p === 'projects' || p === 'project' || p === 'pchat') && !has(me, 'project.view')&&!isSupervisionMember(state,me) ? false :
     (p === 'documents' || p === 'links') && !has(me, 'library.view') ? false :
-    p === 'requests' && !has(me, 'requests.create') ? false : me.role === 'ceo' && (p === 'requests' || p === 'timesheet') ? false : p === 'inbox' ? managesItRequests(me) || has(me, 'requests.office') || has(me, 'requests.ceo') : p === 'adminreports' ? has(me, 'admin.reports') : p === 'finadmin' ? canSeeFinSpace(me) : !CONTROL_PAGES.includes(p) || has(me, 'control.section')
+    p === 'requests' && !has(me, 'requests.create') ? false : me.role === 'ceo' && (p === 'requests' || p === 'timesheet') ? false : p === 'inbox' ? managesItRequests(me) || has(me, 'requests.office') || has(me, 'requests.ceo') : p === 'adminreports' ? me.status==='active' : p === 'finadmin' ? canSeeFinSpace(me) : !CONTROL_PAGES.includes(p) || has(me, 'control.section')
   const can = {
     /** has planning rights somewhere (PM: own projects, lead: own team) */
     plan: has(me, 'plan.all') || state.projects.some((p) => canCreateProjectTask(state, me, p.id)),
@@ -125,7 +125,7 @@ function useStoreValue() {
   const myChannels = useMemo(() => {
     const ids = ['general', 'announce', ...state.projects.map((p) => `project:${p.id}`)]
     return ids.filter((c) => channelMembers(state, c).includes(me.id))
-  }, [state.projects, state.users, me.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [state.projects, state.users, state.teams, me.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const unreadIn = (channelId: string) => {
     const last = state.lastRead[`${me.id}|${channelId}`] ?? ''
     return state.messages.filter((m) => m.channelId === channelId && m.at > last && m.userId !== me.id).length

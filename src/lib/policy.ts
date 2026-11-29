@@ -1,4 +1,5 @@
 import { roleGuard, type RoleDefinition } from './accessRoles'
+import { MESSAGING_ACTIONS, messagingGuard, type MessagingAction } from './messaging'
 import { whiteboardGuard } from './whiteboards'
 import { validIcon } from './itemIcons'
 import {projectNodeProblem} from './projectNodes'
@@ -9,9 +10,9 @@ import { WORKSPACE_ACTIONS, workspaceGuard } from './workspace'
 // In the server version this module runs in the service layer unchanged.
 import type { State } from './state'
 import type { AdminRequest, AuditEntry, Project, Role, Task, TaskKind, Team, User } from './types'
-import { FIN_SPACES, finSpaceOf, flowOf, isClosed, isFinTask, isFlowTask, isWorkItem, isSupervisionMember, projectTeams, statusesFor, teamOfTask, type FinSpace } from './domain'
+import { FIN_SPACES, finSpaceOf, flowOf, isClosed, isFinTask, isFlowTask, isWorkItem, isSupervisionMember, projectTeams, channelMembers, projectChatEligible, statusesFor, teamOfTask, type FinSpace } from './domain'
 import { PROJECT_STAGES } from './projectProgress'
-import { staffingProblem, managedScopes, phasePeople, taskScope, WORK_SCOPES, projectPeople } from './organization'
+import { staffingProblem, managedScopes, phasePeople, phaseManagers, scopeTeam, taskScope, WORK_SCOPES, projectPeople } from './organization'
 import { dayTotal, MAX_DAY_MINUTES } from './worklog'
 import { TODAY } from './seed'
 import { diffDays, tehranTime } from './jalali'
@@ -152,6 +153,7 @@ export function isProjectWideManager(state:S,u:User|undefined,projectId:string){
   const p=projectOf(state,projectId)
   return !!u&&u.status==='active'&&!!p&&(p.managerId===u.id||p.staffing?.chiefArchitectId===u.id||(u.role==='pm'&&managedScopes(p,u.id).length>0))
 }
+export function canEditChatMembers(state:S,u:User|undefined,projectId:string){const project=state.projects.find(p=>p.id===projectId);return !!project&&!project.deletedAt&&!!u&&projectChatEligible(state,u)&&(has(u,'staffing.edit')||has(u,'plan.all')||isProjectWideManager(state,u,projectId)&&has(u,'task.edit'))}
 const isTaskCreator=(u:User,t:Task)=>t.source==='manual'&&t.createdBy===u.id
 export function managesTaskScope(state: S, u: User | undefined, t: Task) {
   const scope = taskScope(state.tasks, t)
@@ -360,6 +362,8 @@ function newIdError(state: State, a: AnyAction): string | null {
 
 /** Returns a reason when the signed-in user may not perform the action, or null when it is allowed */
 export function guard(state: State, a: AnyAction): string | null {
+  if(a.type==='projectChatMembers'){const u=state.users.find(u=>u.id===state.session),id=String(a.id);if(!canEditChatMembers(state,u,id))return 'You cannot manage this project chat.';const ids=a.memberIds;if(ids===null)return null;if(!Array.isArray(ids)||new Set(ids).size!==ids.length||ids.length>state.users.length||ids.some(id=>!state.users.some(u=>u.id===id&&projectChatEligible(state,u))))return 'Select active users with project access.';return null}
+  if(MESSAGING_ACTIONS.has(a.type))return messagingGuard(state,a as unknown as MessagingAction)
   if (a.type === 'roleSave' || a.type === 'roleDelete' || a.type === 'roleAssign') return roleGuard(state, a)
   if (a.type === 'whiteboardSave' || a.type === 'whiteboardDelete') return whiteboardGuard(state, a)
   if (OFFICE_ACTIONS.has(a.type)) return officeGuard(state, a)
@@ -381,7 +385,8 @@ export function guard(state: State, a: AnyAction): string | null {
       if (state.users.some((x) => x.username === u.username)) return "This username has already been taken."
       return u.status === 'pending' && u.role === 'member' ? null : "The new account will only be created with the “waiting confirmation” status."
     }
-    case 'logout': case 'setTheme': case 'nav': case 'readNotifs': case 'readChannel': case 'openProfile':
+    case 'readChannel': return me&&channelMembers(state,String(a.channelId)).includes(me.id)?null:'The channel was not found or is not accessible.'
+    case 'logout': case 'setTheme': case 'nav': case 'readNotifs': case 'openProfile':
       return null
     // jobs that the system runs on its own (write-back timer, run bookkeeping)
     case 'updateRun': case 'flushWriteBack': return null
@@ -714,16 +719,19 @@ export function guard(state: State, a: AnyAction): string | null {
       return ip && canCreateInternalProject(me, ip.teamId) ? null : "This internal project is not allowed for you."
     }
     case 'addComment': {
+      if(typeof a.text!=='string'||!a.text.trim()||a.text.length>12000)return 'Enter a valid comment.'
       const t = tOf(a.taskId)
       return t && canViewTask(state, me, t) ? null : "You do not have access to this task."
     }
     case 'sendMessage': {
+      if(typeof a.text!=='string'||!a.text.trim()||a.text.length>12000)return 'Enter a valid message.'
       const ch = String(a.channelId)
+      if (!channelMembers(state,ch).includes(me.id)) return 'The channel was not found or is not accessible.'
       if (ch === 'announce' && !has(me, 'announce.post')) return "Send notifications only for management, project control and system manager."
       if (ch.startsWith('project:')) {
         const p = state.projects.find((x) => `project:${x.id}` === ch)
         if (!p) return "The channel was not found."
-        const member = projectTeams(p).includes(me.teamId) || isSupervisionMember(state,me) || ['ceo', 'management'].includes(me.role) || projectPeople(p).includes(me.id)
+        const member = channelMembers(state,ch).includes(me.id)
         return member ? null : "You are not a member of this project."
       }
       return null
@@ -787,11 +795,18 @@ export function guard(state: State, a: AnyAction): string | null {
       if('archivedAt' in p||'deletedAt' in p)return 'Use project lifecycle actions.'
       const detailError = projectDetailProblem(p, previous, state.users, state.teams, projectCategories(state))
       if (detailError) return detailError
-      if (('phase1TeamId' in p || a.type === 'projectAdd') && !state.teams.some((t) => t.id === p.phase1TeamId && !t.archived)) return "Choose the Phase 1 team."
-      if ('sdTeamId' in p && !state.teams.some(t => t.id === p.sdTeamId && t.kind === 'phase1' && !t.archived)) return 'Choose an active CD team for SD.'
-      if (('phase2TeamId' in p || a.type === 'projectAdd') && !state.teams.some((t) => t.id === p.phase2TeamId && !t.archived && (t.kind === 'phase2' || t.kind === 'revit'))) return "Choose the Team Phase 2."
+      if (p.phase1TeamId && !state.teams.some((t) => t.id === p.phase1TeamId && !t.archived && t.kind==='phase1')) return "Choose the CD team."
+      if (p.sdTeamId && !state.teams.some(t => t.id === p.sdTeamId && t.kind === 'phase1' && !t.archived)) return 'Choose an active CD team for SD.'
+      if (p.phase2TeamId && !state.teams.some((t) => t.id === p.phase2TeamId && !t.archived && (t.kind === 'phase2' || t.kind === 'revit'))) return "Choose the DD team."
+      const merged={...previous,...p} as Project
+      if ((a.type==='projectAdd'||['phase1TeamId','sdTeamId','phase2TeamId'].some(k=>k in p))&&!merged.phase1TeamId&&!merged.sdTeamId&&!merged.phase2TeamId) return 'Select at least one of CD, SD or DD.'
       if ('mdrTab' in p && !String(p.mdrTab ?? '').trim()) return "The MDR tab name is required."
-      if ('staffing' in p) { const error = staffingProblem(p.staffing, state.users); if (error) return error }
+      if ('staffing' in p) { const error = staffingProblem(p.staffing, state.users); if (error) return error
+        for(const scope of ['phase1','sd','phase2'] as const) {
+          const ids=phaseManagers(p.staffing?.[scope]); const old=phaseManagers(previous?.staffing?.[scope]);
+          if(p.staffing?.[scope]?.managerIds!==undefined&&ids.some(id=>!old.includes(id)&&!state.users.some(u=>u.id===id&&u.status==='active'&&u.teamId===scopeTeam(merged,scope))))return 'Select managers from the active members of the assigned department.'
+        }
+      }
       if ('revitTeamId' in p) return "Set the vision team in the selection of Phase 2 team."
       if ('teamIds' in p && (!Array.isArray(p.teamIds) || new Set(p.teamIds).size !== p.teamIds.length || p.teamIds.some((id) => !state.teams.some((t) => t.id === id && !t.archived && t.kind !== 'revit')))) return "Related teams are invalid."
       if (p.managerId && userOf(state, p.managerId)?.role !== 'pm') return "The project manager must be an active user with the role of the project manager."

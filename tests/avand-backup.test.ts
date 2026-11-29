@@ -27,6 +27,9 @@ assert.throws(()=>validateBackup({...payload,credentials:[]}),/active CEO/)
 assert.throws(()=>validateBackup({...payload,entities:[...payload.entities,payload.entities[0]]}),/duplicate entity/)
 assert.throws(()=>validateBackup({...payload,files:[{...payload.files[0],size:1}]}),/attachment row/)
 assert.equal(backupSummary(payload,sealed).files,1)
+const messageRow={kind:'messages',id:'msg-backup-qa-0000001',data:{id:'msg-backup-qa-0000001',channelId:'general',userId:'u-ceo',at:now,text:'Saved message',mentions:[],files:[{name:'report.txt',mime:'text/plain',size:fileBytes.length,dataUrl:`/api/files/${fileId}`}]}}
+assert.doesNotThrow(()=>validateBackup({...payload,entities:[...payload.entities,messageRow]}))
+assert.throws(()=>validateBackup({...payload,entities:[...payload.entities,messageRow],files:[]}),/message attachment linkage/)
 console.log('Backup encryption, authentication, schema validation, credentials, and binary integrity passed.')
 
 // Optional real integration run against a purpose-created loopback-only test cluster. Never use the production DB.

@@ -258,9 +258,9 @@ function NewRequestForm({ preset, onDone }: { preset?: RequestPreset; onDone: ()
 }
 
 // ---------- request detail ----------
-export function RequestDialog({ id, onClose }: { id: string | null; onClose: () => void }) {
+export function RequestDialog({ id, onClose, reportRequests }: { id: string | null; onClose: () => void; reportRequests?: AdminRequest[] }) {
   const { state } = useStore()
-  const r = id ? state.adminRequests.find((x) => x.id === id) : undefined
+  const r = id ? (reportRequests??state.adminRequests).find((x) => x.id === id) : undefined
   return (
     <Dialog open={!!r} onOpenChange={(o) => { if (!o) onClose() }}>
       <DialogContent dir="ltr" className="thin-scroll max-h-[88vh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-xl">
@@ -420,11 +420,11 @@ function CancelLeave({ r, onDone }: { r: AdminRequest; onDone: () => void }) {
 }
 
 // ---------- timesheet day ----------
-export function DayDialog({ userId, date, onClose, onRequest }: { userId: string; date: string | null; onClose: () => void; onRequest: (p: RequestPreset) => void }) {
+export function DayDialog({ userId, date, onClose, onRequest, reportDay, reportRequests }: { userId: string; date: string | null; onClose: () => void; onRequest: (p: RequestPreset) => void; reportDay?: TimesheetDay; reportRequests?: AdminRequest[] }) {
   return (
     <Dialog open={!!date} onOpenChange={(o) => { if (!o) onClose() }}>
       <DialogContent dir="ltr" className="thin-scroll max-h-[88vh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-xl">
-        {date && <DayDetail key={`${userId}|${date}`} userId={userId} date={date} onClose={onClose} onRequest={onRequest} />}
+        {date && <DayDetail key={`${userId}|${date}`} userId={userId} date={date} onClose={onClose} onRequest={onRequest} reportDay={reportDay} reportRequests={reportRequests} />}
       </DialogContent>
     </Dialog>
   )
@@ -447,17 +447,17 @@ function Figure({ label, v, tone }: { label: string; v: number; tone?: string })
   return <div className="rounded-lg bg-background/50 px-2.5 py-1.5"><div className="text-[11px] text-muted-foreground">{label}</div><div className={cn('num text-[14px] font-semibold', tone)}>{h(v)}</div></div>
 }
 
-function DayDetail({ userId, date, onClose, onRequest }: { userId: string; date: string; onClose: () => void; onRequest: (p: RequestPreset) => void }) {
+function DayDetail({ userId, date, onClose, onRequest, reportDay, reportRequests }: { userId: string; date: string; onClose: () => void; onRequest: (p: RequestPreset) => void; reportDay?: TimesheetDay; reportRequests?: AdminRequest[] }) {
   const { state, dispatch, me, can, userById } = useStore()
   const { dLong, d, digits, clock, n } = useFmt()
   const h = useHM()
   const holidays = useMemo(() => new Set(state.holidays.map((x) => x.date)), [state.holidays])
-  const day: TimesheetDay | undefined = state.timesheets[dayKey(userId, date)]
+  const day: TimesheetDay | undefined = reportDay??state.timesheets[dayKey(userId, date)]
   const cfg = configFor(state.timesheetConfigs, date)
   const off = isOffDay(date, holidays)
   const holiday = state.holidays.find((x) => x.date === date)
   const leaves = state.leaves.filter((l) => l.userId === userId && l.date === date)
-  const reqs = state.adminRequests.filter((r) => r.userId === userId && ((r.overtime?.date === date) || (r.leave && leaveDates(r.leave, holidays).includes(date))))
+  const reqs = (reportRequests??state.adminRequests).filter((r) => r.userId === userId && ((r.overtime?.date === date) || (r.leave && leaveDates(r.leave, holidays).includes(date))))
   const otReqs = reqs.filter((r) => r.kind === 'overtime')
   const logs = activeLogs(state.workLogs).filter((l) => l.userId === userId && l.workDate === date)
   const logTotal = logs.reduce((s, l) => s + l.minutes, 0)

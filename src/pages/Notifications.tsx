@@ -18,6 +18,7 @@ export const NOTIF_META: Record<NotifKind, { label: string; icon: typeof Bell }>
   status: { label: 'Status', icon: RefreshCw },
   mention: { label: 'Mention', icon: AtSign },
   comment: { label: 'Comment', icon: MessageSquare },
+  message: {label:'Message',icon:MessageSquare},
   sync: { label: 'Sync and MDR', icon: FileSpreadsheet },
   announce: { label: 'Announcement', icon: Megaphone },
   account: { label: 'Account', icon: UserCheck },
@@ -31,15 +32,15 @@ export const NOTIF_META: Record<NotifKind, { label: string; icon: typeof Bell }>
 }
 
 export function useOpenLink() {
-  const { dispatch, me, can } = useStore()
+  const { state,dispatch, me, can } = useStore()
   return (link?: NotifLink) => {
     if (!link) return
     if (link.type === 'page' && link.page === 'mypoints') { dispatch({ type: 'openProfile', id: me.id, tab: 'points' }); return }
     if (link.type === 'page' && !can.page(link.page as Page)) { toast(link.page === 'inbox' ? 'Your role does not have access to this inbox.' : link.page === 'adminreports' ? 'Office reports are available to the CEO, Project Controls and the Office Manager.' : 'This section is available to the CEO and Project Controls.'); return }
-    if (link.type === 'task') dispatch({ type: 'openTask', id: link.id })
+    if (link.type === 'task') {if(link.messageId)dispatch({type:'nav',nav:{...state.nav,messageId:link.messageId}});dispatch({type:'openTask',id:link.id})}
     else if (link.type === 'project') dispatch({ type: 'nav', nav: { page: 'project', projectId: link.id } })
     else if (link.type === 'page' && link.page === 'team') dispatch({ type: 'nav', nav: { page: 'team' } })
-    else if (link.type === 'chat') dispatch({ type: 'nav', nav: link.channelId.startsWith('project:') ? { page: 'pchat', channelId: link.channelId } : { page: 'chat', channelId: link.channelId } })
+    else if (link.type === 'chat') dispatch({ type: 'nav', nav: {page:link.channelId.startsWith('project:')?'pchat':'chat',channelId:link.channelId,messageId:link.messageId} })
     else dispatch({ type: 'nav', nav: { page: link.page as Page, requestId: link.requestId } })
   }
 }
@@ -51,7 +52,7 @@ export function NotifItem({ n, compact, onDone }: { n: Notification; compact?: b
   const M = NOTIF_META[n.kind]
   const Icon = M.icon
   return (
-    <button onClick={() => { dispatch({ type: 'readNotifs', ids: [n.id] }); open(n.link); onDone?.() }}
+    <div className="flex items-center gap-1"><button onClick={() => { dispatch({ type: 'readNotifs', ids: [n.id] }); open(n.link); onDone?.() }}
       className={cn('flex w-full items-start gap-3 px-4 text-start hover:bg-foreground/[0.035]', compact ? 'py-2.5' : 'py-3', !n.read && 'bg-azure-soft/35')}>
       <span className={cn('mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full ring-1', n.kind === 'mention' || n.kind === 'assign' ? 'bg-azure-soft text-azure-ink ring-azure/30' : n.kind === 'account' ? 'bg-leaf-soft text-leaf-ink ring-leaf/30' : 'bg-secondary text-foreground ring-border')}>
         <Icon className="h-4 w-4" />
@@ -66,7 +67,7 @@ export function NotifItem({ n, compact, onDone }: { n: Notification; compact?: b
         </span>
       </span>
       {!n.read && <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-azure" aria-label="Unread" />}
-    </button>
+    </button>{!compact&&n.read&&<button type="button" title="Mark unread" className="shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={()=>dispatch({type:'readNotifs',ids:[n.id],unread:true})}>Mark unread</button>}</div>
   )
 }
 
