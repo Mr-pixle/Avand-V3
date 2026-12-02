@@ -11,6 +11,7 @@ import { api } from '@/lib/remote'
 import { useWorkspaceSave } from '@/lib/useWorkspaceSave'
 import { englishDigits } from '@/lib/digits'
 import type { BoardScene, Whiteboard } from '@/lib/whiteboards'
+import { newId } from '@/lib/id'
 
 const emptyScene = (): BoardScene => ({ elements: [], files: {}, settings: { grid: false, snap: false } })
 
@@ -21,19 +22,20 @@ export default function Whiteboards({ projectId }: { projectId: string }) {
   const [selected, setSelected] = useState('')
   const [query, setQuery] = useState('')
   const [deleteId, setDeleteId] = useState('')
+  const leave=useRef<()=>Promise<boolean>>(async()=>true)
   const boards = Object.values(state.whiteboards).filter(b => b.projectId === projectId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   const current = boards.find(b => b.id === selected)
   const add = async (source?: Whiteboard) => {
-    const id = 'wb-' + crypto.randomUUID()
+    const id = 'wb-' + newId()
     const title = source ? (source.title + '  (copy)').slice(0, 100) : 'Board ' + (boards.length + 1)
     if (await save({ type: 'whiteboardSave', board: { id, projectId, title, scene: source?.scene ?? emptyScene(), revision: 0 } })) setSelected(id)
   }
   if (current) return <section className="glass-card space-y-2 p-2" data-avand-whiteboard>
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="outline" size="sm" onClick={() => setSelected('')}>All Whiteboards</Button>
+      <Button variant="outline" size="sm" onClick={async()=>{if(await leave.current())setSelected('')}}>All Whiteboards</Button>
       <span className="text-xs text-muted-foreground">Last saved {time(current.updatedAt)}</span>
     </div>
-    <BoardEditor key={current.id} board={current} editable={can.perm('whiteboard.edit')} theme={state.theme} />
+    <BoardEditor key={current.id} board={current} editable={can.perm('whiteboard.edit')} theme={state.theme} leave={leave} />
   </section>
 
   return <section className="glass-card space-y-3 p-4">
@@ -53,7 +55,7 @@ export default function Whiteboards({ projectId }: { projectId: string }) {
   </section>
 }
 
-function BoardEditor({ board, editable, theme }: { board: Whiteboard; editable: boolean; theme: 'light' | 'dark' | 'system' }) {
+function BoardEditor({ board, editable, theme,leave }: { board: Whiteboard; editable: boolean; theme: 'light' | 'dark' | 'system';leave:React.RefObject<()=>Promise<boolean>> }) {
   const [editor, setEditor] = useState<ExcalidrawImperativeAPI>()
   const [title, setTitle] = useState(board.title)
   const [grid, setGrid] = useState(board.scene.settings.grid)
@@ -61,11 +63,14 @@ function BoardEditor({ board, editable, theme }: { board: Whiteboard; editable: 
   const [status, setStatus] = useState('')
   const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   const revision = useRef(board.revision)
-  const saved = useRef(JSON.stringify({ title: board.title, scene: board.scene }))
+  const [initialSaved]=useState(()=>JSON.stringify({title:board.title,scene:board.scene}))
+  const saved = useRef(initialSaved)
   const draft = useRef({ title: board.title, scene: board.scene })
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const saving = useRef(false)
   const conflict = useRef(false)
+  const mounted=useRef(true)
+  const observed=useRef('')
   const saveNow = useRef<() => Promise<void>>(async () => {})
   const dark = theme === 'system' ? systemDark : theme === 'dark'
   const initial = useMemo<ExcalidrawInitialDataState>(() => ({
@@ -79,6 +84,7 @@ function BoardEditor({ board, editable, theme }: { board: Whiteboard; editable: 
     clearTimeout(timer.current)
     if (editable && !conflict.current) timer.current = setTimeout(() => void saveNow.current(), 700)
   }
+  leave.current=async()=>{clearTimeout(timer.current);if(saving.current){setStatus('Saving… Please wait before closing this board.');return false}await saveNow.current();if(!editable||JSON.stringify({...draft.current,title:draft.current.title.trim()})===saved.current)return true;setStatus('Unsaved changes remain. Save or export this drawing before leaving.');return window.confirm('Leave without saving your current changes? Export the drawing first if you need to keep them.')}
   saveNow.current = async () => {
     if (!editable || saving.current || conflict.current) return
     const { title, scene } = draft.current
@@ -87,24 +93,28 @@ function BoardEditor({ board, editable, theme }: { board: Whiteboard; editable: 
     saving.current = true
     setStatus('Saving…')
     try {
-      await api('/api/action', { action: { type: 'whiteboardSave', board: { id: board.id, projectId: board.projectId, revision: revision.current, title, scene } } })
+      await api('/api/action', { action: { type: 'whiteboardSave', board: { id: board.id, projectId: board.projectId, revision: revision.current, title, scene } } },AbortSignal.timeout(30000))
       revision.current++
       saved.current = payload
       setStatus('Saved')
-      await getRemote().load().catch(() => {})
-      if (JSON.stringify({ ...draft.current, title: draft.current.title.trim() }) !== saved.current) queue()
+      void getRemote().load().catch(() => {})
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Could not save')
-    } finally { saving.current = false }
+      // The response may be lost after a successful database commit. Reconcile before retrying.
+      await getRemote().load(true).catch(()=>{})
+      const latest=getRemote().snapshot().whiteboards[board.id]
+      if(latest&&latest.revision>revision.current){if(JSON.stringify({title:latest.title,scene:latest.scene})===payload){revision.current=latest.revision;saved.current=payload;setStatus('Saved')}else{conflict.current=true;setStatus('Another session saved a newer version. Export your drawing before reopening.')}}
+      else setStatus('Could not save. Your drawing remains open; select Save to retry.')
+    } finally { saving.current = false; if(!conflict.current&&saved.current===payload&&JSON.stringify({...draft.current,title:draft.current.title.trim()})!==saved.current){if(mounted.current)queue();else void saveNow.current()} }
   }
   useEffect(() => {
-    if (board.revision > revision.current) {
+    if (board.revision > revision.current && !saving.current) {
       conflict.current = true
       clearTimeout(timer.current)
       setStatus('This whiteboard changed in another session. Export your current drawing before opening the latest version.')
     }
   }, [board.revision])
   useEffect(() => {
+    mounted.current=true
     const media = matchMedia('(prefers-color-scheme: dark)')
     const update = () => setSystemDark(media.matches)
     media.addEventListener('change', update)
@@ -114,6 +124,7 @@ function BoardEditor({ board, editable, theme }: { board: Whiteboard; editable: 
     }
     window.addEventListener('beforeunload', checkUnload)
     return () => {
+      mounted.current=false
       media.removeEventListener('change', update)
       window.removeEventListener('beforeunload', checkUnload)
       flush()
@@ -121,8 +132,10 @@ function BoardEditor({ board, editable, theme }: { board: Whiteboard; editable: 
   }, [])
   const onChange = (elements: readonly ExcalidrawElement[], app: AppState, files: BinaryFiles) => {
     if (!editable) return
-    const scene = { elements: elements.filter(e => !e.isDeleted), files, settings: { grid: app.gridModeEnabled, snap: app.objectsSnapModeEnabled } }
-    if (JSON.stringify(scene) === JSON.stringify(draft.current.scene)) return
+    const visible=elements.filter(e=>!e.isDeleted)
+    const signature=JSON.stringify([visible.map(e=>[e.id,e.version,e.versionNonce]),Object.entries(files).map(([id,f])=>[id,f.created,f.dataURL.length]),app.gridModeEnabled,app.objectsSnapModeEnabled])
+    if(signature===observed.current)return;observed.current=signature
+    const scene = { elements: visible, files, settings: { grid: app.gridModeEnabled, snap: app.objectsSnapModeEnabled } }
     draft.current = { ...draft.current, scene }
     queue()
   }

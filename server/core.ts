@@ -6,6 +6,7 @@ import { reconcileDocumentReviews } from '../src/lib/documentReview'
 import { reducer, type Action, type State } from '../src/lib/state'
 import type { AuditEntry } from '../src/lib/types'
 import { diffData, tx, writeChanges, type Db, type Tx } from './db'
+import { activity, changesToActivity, insertActivity } from './activity'
 
 export interface Outcome { denial?: string; state: State }
 
@@ -36,7 +37,7 @@ export class Core {
   }
 
   /** Writes the difference to the database and only then makes the new state the current one */
-  async commit(next: State, extra?: (c: Tx) => Promise<void>) {
+  async commit(next: State, extra?: (c: Tx) => Promise<void>, action='system.update') {
     next = reconcileDocumentReviews(next)
     const clean: State = { ...next, scores: reconcileScores(next), session: null, denial: null }
     // Keep the existing completion notifications/audit feature, now driven by authoritative results.
@@ -61,6 +62,7 @@ export class Core {
     await tx(this.db, async (c) => {
       await writeChanges(c, changes)
       if (extra) await extra(c)
+      await insertActivity(c,changesToActivity(this.state,clean,changes,next.session,action))
     })
     this.state = clean
     this.version++
@@ -76,9 +78,11 @@ export class Core {
       const next = reducer({ ...this.state, session: userId, denial: null }, action)
       if (next.denial) {
         await this.commit(next)
+        await insertActivity(this.db,[activity(action.type,'action',this.state.users.find(u=>u.id===userId),'failed',{reason:'permission_or_validation_denied'})])
         return { denial: next.denial.text, state: this.state }
       }
-      await this.commit(next, extra ? (c) => extra(c, next) : undefined)
+      try { await this.commit(action.type==='register'?{...next,session:action.user.id}:next, extra ? (c) => extra(c, next) : undefined,action.type) }
+      catch(error){await insertActivity(this.db,[activity(action.type,'action',this.state.users.find(u=>u.id===userId),'failed',{reason:'transaction_failed'})]).catch(()=>{});throw error}
       return { state: this.state }
     })
   }

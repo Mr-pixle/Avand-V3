@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE TABLE IF NOT EXISTS meta (key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS backup_recovery (slot integer PRIMARY KEY CHECK (slot = 1), data bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS activity_log (id text PRIMARY KEY, at timestamptz NOT NULL, actor_id text, action text NOT NULL, module text NOT NULL, entity_id text, project_id text, task_id text, result text NOT NULL CHECK (result IN ('success','failed')), detail jsonb NOT NULL);
+CREATE INDEX IF NOT EXISTS activity_log_at ON activity_log (at DESC,id DESC);
 `
 
 export function connect(url: string): Db {

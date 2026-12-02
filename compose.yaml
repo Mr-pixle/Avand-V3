@@ -25,5 +25,8 @@ services:
         condition: service_healthy
     ports:
       - "${PORT:-8082}:8082"
+    volumes:
+      - avandbackups:/backups
 volumes:
   pgdata:
+  avandbackups:

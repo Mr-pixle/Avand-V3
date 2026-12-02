@@ -11,6 +11,10 @@ dist/
 secrets/
 *.dump
 *.avandbackup
+*.dump.sha256
+.backup-key
+*.avandbackup.partial
+*.dump.partial
 *.sql
 *.csv
 *.xlsx

@@ -7,6 +7,11 @@ import { COLLECTIONS } from '../src/lib/collections'
 import { startServer } from '../server/main'
 import { emptyStaffing } from '../src/lib/organization'
 import type { Project, Task, User } from '../src/lib/types'
+import { DailyBackup, BackupGate } from '../server/dailyBackup'
+import { mkdtemp, readdir, readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { changesToActivity } from '../server/activity'
+import path from 'node:path'
 
 const sourcePassword='test-only-source-account', destinationPassword='test-only-destination-account', memberPassword='test-only-member-account'
 const passphrase='test-only-source-backup-phrase', recoveryPhrase='test-only-destination-recovery-phrase'
@@ -30,6 +35,7 @@ assert.equal(backupSummary(payload,sealed).files,1)
 const messageRow={kind:'messages',id:'msg-backup-qa-0000001',data:{id:'msg-backup-qa-0000001',channelId:'general',userId:'u-ceo',at:now,text:'Saved message',mentions:[],files:[{name:'report.txt',mime:'text/plain',size:fileBytes.length,dataUrl:`/api/files/${fileId}`}]}}
 assert.doesNotThrow(()=>validateBackup({...payload,entities:[...payload.entities,messageRow]}))
 assert.throws(()=>validateBackup({...payload,entities:[...payload.entities,messageRow],files:[]}),/message attachment linkage/)
+const updated={...seed,users:seed.users.map(u=>({...u,name:'Changed Name',password:'never-log-this'}))};const audited=changesToActivity(seed,updated,diffData(seed,updated),'u-ceo','updateUser');assert.equal(audited.length,1);assert.equal(audited[0].actor_id,'u-ceo');assert.equal(audited[0].detail.username,'source-ceo');assert.equal((audited[0].detail.new as Record<string,unknown>).name,'Changed Name');assert.equal((audited[0].detail.previous as Record<string,unknown>).name,'Source CEO');assert.ok(!JSON.stringify(audited).includes('never-log-this'))
 console.log('Backup encryption, authentication, schema validation, credentials, and binary integrity passed.')
 
 // Optional real integration run against a purpose-created loopback-only test cluster. Never use the production DB.
@@ -38,8 +44,10 @@ if(qa){
   const base=new URL(qa)
   assert.equal(base.hostname,'127.0.0.1');assert.equal(base.port,'55439')
   const makeEnv=(db:string,username:string,password:string)=>{const url=new URL(base);url.pathname='/'+db;return {DATABASE_URL:url.href,HOST:'127.0.0.1',TARAZ_ADMIN_USERNAME:username,TARAZ_ADMIN_PASSWORD:password,TARAZ_ADMIN_NAME:username,TARAZ_SYNC_SCHEDULE:'off'}}
-  const src=await startServer({env:makeEnv('avand_backup_source','source-ceo',sourcePassword),port:0,log:()=>{}})
-  const dst=await startServer({env:makeEnv('avand_backup_target','target-ceo',destinationPassword),port:0,log:()=>{}})
+  const suffix=process.env.AVAND_BACKUP_QA_SUFFIX??'';assert.match(suffix,/^[a-z0-9_]*$/)
+  const srcEnv=makeEnv('avand_backup_source'+suffix,'source-ceo',sourcePassword)
+  const src=await startServer({env:srcEnv,port:0,log:()=>{}})
+  const dst=await startServer({env:makeEnv('avand_backup_target'+suffix,'target-ceo',destinationPassword),port:0,log:()=>{}})
   const post=(port:number,path:string,body:unknown,cookie?:string)=>fetch(`http://127.0.0.1:${port}${path}`,{method:'POST',headers:{'content-type':'application/json',...(cookie?{cookie}:{})},body:JSON.stringify(body)})
   const login=async(port:number,username:string,password:string)=>{const res=await post(port,'/api/auth/login',{username,password});assert.equal(res.status,200,await res.clone().text());return res.headers.get('set-cookie')!.split(';')[0]}
   try{
@@ -48,6 +56,11 @@ if(qa){
     const member:User={...src.core.state.users[0],id:'u-qa-member',username:'test-member',name:'Test member',role:'member',teamId:'p1b'}
     await src.core.exclusive(()=>src.core.commit({...src.core.state,users:[...src.core.state.users,member],projects:[project],tasks:{[task.id]:task},comments:[{id:'comment-qa',taskId:task.id,userId:member.id,at:now,text:'Test comment',mentions:[]}],attachments:[{id:'att-qa',taskId:task.id,name:'report.txt',mime:'text/plain',size:fileBytes.length,dataUrl:`/api/files/${fileId}`,uploadedBy:member.id,uploadedAt:now}],personalTasks:{private:{id:'private',ownerId:member.id,parentId:null,title:'Private test',statusId:'todo',priority:'normal',order:1,createdAt:now,updatedAt:now}}},async c=>{await setPassword(c,member.id,memberPassword);await c.query('INSERT INTO files(id,name,mime,size,data,owner) VALUES($1,$2,$3,$4,$5,$6)',[fileId,'report.txt','text/plain',fileBytes.length,fileBytes,member.id])}))
     const sc=await login(src.port,'source-ceo',sourcePassword), dc=await login(dst.port,'target-ceo',destinationPassword), mc=await login(src.port,'test-member',memberPassword)
+    const change={action:{type:'projectUpdate',id:project.id,patch:{location:'QA Location'}}};assert.equal((await post(src.port,'/api/action',change,sc)).status,200);assert.equal((await post(src.port,'/api/action',change,mc)).status,403);const logRows=(await src.db.query("SELECT actor_id,result,detail FROM activity_log WHERE action='projectUpdate' ORDER BY at")).rows;assert.ok(logRows.some(r=>r.actor_id==='u-ceo'&&r.result==='success'&&r.detail.new.location==='QA Location'));assert.ok(logRows.some(r=>r.actor_id===member.id&&r.result==='failed'))
+    const dailyDir=await mkdtemp(path.resolve('.local/qa-daily-'));const daily=new DailyBackup(src.db,{...srcEnv,AVAND_BACKUP_DIR:dailyDir,AVAND_BACKUP_PASSPHRASE:passphrase,AVAND_PG_DUMP:process.env.AVAND_QA_PG_DUMP},new BackupGate(),()=>{})
+    daily.start();for(let i=0;i<120&&!(await daily.status()).result;i++)await new Promise(r=>setTimeout(r,250));await daily.stop();assert.equal((await daily.status()).result,'success');const files=await readdir(dailyDir);const dailyFile=files.find(f=>f.endsWith('.avandbackup'))!;assert.ok(dailyFile);const automatic=await openBackup(await readFile(path.join(dailyDir,dailyFile)),passphrase);assert.equal(automatic.files.length,1);assert.ok(automatic.activity?.some(a=>a.action==='login'&&a.result==='success'));assert.ok(automatic.activity?.some(a=>a.module==='projects'));assert.ok(automatic.metadata?.some(m=>m.key==='createdAt'))
+    if(process.env.AVAND_QA_PG_DUMP){const dump=files.find(f=>f.endsWith('.dump'))!;assert.ok(dump);assert.equal(createHash('sha256').update(await readFile(path.join(dailyDir,dump))).digest('hex'),(await readFile(path.join(dailyDir,dump+'.sha256'),'utf8')).trim())}
+    await daily.tick();assert.deepEqual(await readdir(dailyDir),files);assert.equal((await fetch(`http://127.0.0.1:${src.port}/api/activity`,{headers:{cookie:mc}})).status,403)
     assert.equal((await post(src.port,'/api/backup/download',{password:memberPassword,passphrase},mc)).status,403)
     assert.equal((await post(src.port,'/api/backup/download',{password:sourcePassword,passphrase})).status,401)
     assert.equal((await post(src.port,'/api/backup/download',{password:'incorrect',passphrase},sc)).status,403)
@@ -72,6 +85,7 @@ if(qa){
     assert.equal((await post(dst.port,'/api/auth/login',{username:'target-ceo',password:destinationPassword})).status,401)
     const rc=await login(dst.port,'source-ceo',sourcePassword);await login(dst.port,'test-member',memberPassword)
     const stored=await loadData(dst.db)
+    assert.ok((await dst.db.query("SELECT 1 FROM activity_log WHERE module='projects' AND result='success'")).rowCount);assert.ok((await dst.db.query("SELECT 1 FROM activity_log WHERE action='restore' AND result='success'")).rowCount)
     assert.equal(stored.projects[0].name,project.name);assert.deepEqual(stored.tasks[task.id],task);assert.equal(stored.comments[0].text,'Test comment');assert.equal(stored.personalTasks.private.title,'Private test')
     const file=await fetch(`http://127.0.0.1:${dst.port}/api/files/${fileId}`,{headers:{cookie:rc}})
     assert.equal(file.status,200);assert.deepEqual(Buffer.from(await file.arrayBuffer()),fileBytes)

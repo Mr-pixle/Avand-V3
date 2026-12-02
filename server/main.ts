@@ -15,6 +15,7 @@ import { Core } from './core'
 import { Jobs } from './jobs'
 import { createApp } from './http'
 import { createSheetsClient, loadServiceAccount } from './sheets'
+import { BackupGate, DailyBackup } from './dailyBackup'
 
 export const VERSION = '17.0.0'
 
@@ -81,6 +82,7 @@ export async function startServer(opts: ServerOptions = {}) {
   const [h0, h1] = (env.TARAZ_SYNC_HOURS ?? '8-19').split('-').map(Number)
   const jobs = new Jobs(core, sheets, { writebackDelaySec, syncEveryHours, schedule, hours: [h0, h1], log })
   jobs.start()
+  const backupGate=new BackupGate(), dailyBackup=new DailyBackup(db,env,backupGate,log,!opts.env||!!env.AVAND_BACKUP_DIR||env.AVAND_BACKUP_SCHEDULE==='on')
 
   const staticDir = env.TARAZ_STATIC_DIR ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web-dist')
   const app = createApp({
@@ -88,6 +90,7 @@ export async function startServer(opts: ServerOptions = {}) {
     secureCookies: !!tls || env.TARAZ_COOKIE_SECURE === '1',
     syncEveryHours, writebackDelaySec, schedule, version: VERSION,
     messageFileMB:Number(env.AVAND_MESSAGE_FILE_MB??12),
+    backupGate,dailyBackup,
   })
   const server = tls?createHttpsServer(tls,(req,res)=>{void app(req,res)}):createServer((req, res) => { void app(req, res) })
   server.keepAliveTimeout = 65_000
@@ -96,10 +99,12 @@ export async function startServer(opts: ServerOptions = {}) {
   const address = server.address()
   const actualPort = typeof address === 'object' && address ? address.port : port
   log(`listening on :${actualPort}${tls?' (HTTPS)':''} (${core.state.users.length} users, ${Object.keys(core.state.tasks).length} tasks)`)
+  dailyBackup.start()
   return {
-    port: actualPort, core, jobs, db,
+    port: actualPort, core, jobs, db,dailyBackup,
     async close() {
       jobs.stop()
+      await dailyBackup.stop()
       server.closeAllConnections?.()
       await new Promise<void>((res) => server.close(() => res()))
       await db.end()

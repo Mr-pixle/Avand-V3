@@ -16,7 +16,7 @@ import { MindMapView } from '@/components/MindMap'
 import { projectProgress, taskStage } from '@/lib/projectProgress'
 import { ProjectStages } from '@/components/ProjectStages'
 import { ManualProjectTaskDialog } from '@/components/ManualProjectTaskDialog'
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, Plus, RefreshCw, MessageCircle } from 'lucide-react'
 import { projectChatNav } from '@/lib/projectChat'
 import { ProjectChatMembers } from '@/components/ProjectChatMembers'
@@ -42,6 +42,8 @@ export function useProjectProgress() {
 }
 
 const Whiteboards = lazy(() => import('@/components/Whiteboards'))
+function BoardLoading(){const [slow,setSlow]=useState(false);useEffect(()=>{const t=setTimeout(()=>setSlow(true),15000);return()=>clearTimeout(t)},[]);return <p role="status">{slow?'Whiteboard is taking longer than expected. Check your connection. ':'Loading whiteboard…'}{slow&&<Button size="sm" variant="outline" onClick={()=>location.reload()}>Reload</Button>}</p>}
+class BoardLoadBoundary extends Component<{children:ReactNode},{failed:boolean}>{state={failed:false};static getDerivedStateFromError(){return {failed:true}};render(){return this.state.failed?<div className="glass-card p-4" role="alert">Whiteboard could not load. <Button size="sm" variant="outline" onClick={()=>location.reload()}>Reload and retry</Button></div>:this.props.children}}
 
 export function Projects() {
   const store = useStore()
@@ -185,7 +187,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
             {showPool && <TabsTrigger value="pool" className="text-[13px]">Unassigned <span className="num ms-1.5 text-[11px] text-muted-foreground">{n(pool.length)}</span></TabsTrigger>}
           </TabsList>
         </div>
-        {showWhiteboard && <TabsContent value="whiteboard"><Suspense fallback={<p role="status">Loading whiteboard…</p>}><Whiteboards projectId={p.id} /></Suspense></TabsContent>}
+        {showWhiteboard && <TabsContent value="whiteboard"><BoardLoadBoundary key={p.id}><Suspense fallback={<BoardLoading/>}><Whiteboards projectId={p.id} /></Suspense></BoardLoadBoundary></TabsContent>}
         <TabsContent value="mindmap"><MindMapView key={p.id} projectId={p.id} /></TabsContent>
         <TabsContent value="wbs" className="mt-4">
           <TaskViews tasks={tasks} structuralTasks={Object.values(state.tasks).filter(t=>t.projectId===p.id&&!isWorkItem(t)&&['phase','stage','group','doctype'].includes(t.kind)&&!t.removedFromMdr&&can.viewTask(t)&&matchesStage(t))} idPrefix={`p-${p.id}-wbs`} defaultView="tree" hideProject treeDepth={4} ganttExtras={supGantt} />

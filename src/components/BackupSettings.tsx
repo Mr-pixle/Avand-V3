@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Archive, Download, FileCheck2, LockKeyhole, ShieldAlert, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from './ui/button'
@@ -28,6 +28,8 @@ export function BackupSettings() {
   const [file,setFile]=useState<File|null>(null),[restorePhrase,setRestorePhrase]=useState(''),[summary,setSummary]=useState<Summary|null>(null)
   const [accepted,setAccepted]=useState(false),[confirmation,setConfirmation]=useState(''),[busy,setBusy]=useState<string|null>(null),[error,setError]=useState('')
   const [recoveryPhrase,setRecoveryPhrase]=useState(''),[recoveryRepeat,setRecoveryRepeat]=useState('')
+  const [daily,setDaily]=useState<{enabled:boolean;retentionDays?:number;lastSuccess?:string;result?:string;detail?:string}|null>(null)
+  useEffect(()=>{if(me.role!=='ceo')return;let active=true;const load=()=>void api<NonNullable<typeof daily>>('/api/backup/status').then(v=>{if(active)setDaily(v)}).catch(()=>{});load();const timer=setInterval(load,60000);return()=>{active=false;clearInterval(timer)}},[me.role])
   if(me.role!=='ceo') return null
   const resetPreview=()=>{setSummary(null);setAccepted(false);setConfirmation('');setRecoveryPhrase('');setRecoveryRepeat('')}
   const run=async(label:string, action:()=>Promise<void>)=>{
@@ -52,6 +54,7 @@ export function BackupSettings() {
     window.location.hash='#home';window.location.reload()
   })
   return <section className="glass-card space-y-4 p-5" aria-label="Company Backup and Restore">
+    <div className="rounded-lg border p-3 text-sm"><h3 className="font-semibold">Automatic Daily Backup</h3><p className="text-muted-foreground">{daily?daily.enabled?`Enabled · ${daily.retentionDays} days retention · ${daily.lastSuccess?'Last verified: '+new Date(daily.lastSuccess).toLocaleString('en-GB'):'Awaiting first verified backup'}`:'Disabled on this server':'Checking backup status…'}</p>{daily?.result==='failed'&&<p role="alert" className="text-destructive">{daily.detail}</p>}</div>
     <header className="flex items-start gap-3"><div className="rounded-xl border bg-background/50 p-2.5"><Archive className="size-5"/></div><div><h2 className="studio-heading">Backup & Restore</h2><p className="mt-1 text-sm text-muted-foreground">Transfer the complete company database between Avand installations. CEO access only.</p></div></header>
     <div className="rounded-xl border bg-background/40 p-3 text-xs text-muted-foreground"><LockKeyhole className="me-1 inline size-3.5"/>Backups are encrypted with your own passphrase and include users, projects, tasks, financial and personal records, settings, history and uploaded files. Keep the file and passphrase separately and use a trusted network or HTTPS. Server configuration and active login sessions are not included. Maximum file size: 128 MB.</div>
     <div className="max-w-sm"><Label htmlFor="backup-account-password">Current account password</Label><Input id="backup-account-password" className="mt-1" type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} disabled={!!busy}/><p className="mt-1 text-xs text-muted-foreground">Required to authorize every operation.</p></div>

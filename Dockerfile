@@ -10,6 +10,8 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8082 TARAZ_STATIC_DIR=/app/web-dist
 RUN npm install --no-save --omit=dev pg@8.23.1 && npm cache clean --force
+RUN mkdir -p /backups && chown node:node /backups && chmod 700 /backups
+ENV AVAND_BACKUP_DIR=/backups
 COPY --from=build /app/server-dist ./server-dist
 COPY --from=build /app/web-dist ./web-dist
 USER node

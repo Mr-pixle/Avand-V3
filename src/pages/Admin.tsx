@@ -1,7 +1,8 @@
 import { systemLabel } from '@/lib/displayLabels'
 import { TeamName } from '@/components/ItemIcon'
 import { TeamsAdmin } from '@/components/TeamsAdmin'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { api } from '@/lib/remote'
 import { ArrowUpLeft, Check, Plus, Trash2, Undo2, UserPen } from 'lucide-react'
 import { toast } from 'sonner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -326,7 +327,7 @@ function CalendarAdmin() {
 
 // ---------------- Audit ----------------
 function AuditAdmin() {
-  const { state, userById, dispatch, can } = useStore()
+  const { state, userById, dispatch, can, me } = useStore()
   const { time } = useFmt()
   const [kind, setKind] = useState('all')
   const KINDS: Record<string, string> = { status: 'Status', allocation: 'Assignment', dates: 'Date', estimation: 'Estimation', sync: 'Sync', admin: 'Administration', task: 'Task', review: "Checkout", actual: 'Actual Date', security: "Access Rejection", points: 'Points', worklog: 'Work Log', request: 'Office Request', timesheet: 'Timesheet' }
@@ -334,6 +335,7 @@ function AuditAdmin() {
   const list = state.audit.filter((a) => (kind === 'all' || a.kind === kind) && can.seeAudit(a))
   return (
     <div className="flex flex-col gap-3">
+      {me.role==='ceo'&&<StructuredActivity/>}
       <div className="flex items-center gap-2">
         <Select value={kind} onValueChange={setKind}>
           <SelectTrigger id="audit-kind" className="h-8 w-[160px] text-[12.5px]"><SelectValue /></SelectTrigger>
@@ -357,6 +359,9 @@ function AuditAdmin() {
     </div>
   )
 }
+
+type ActivityRow={id:string;at:string;action:string;module:string;result:string;entity_id:string|null;project_id:string|null;task_id:string|null;detail:Record<string,unknown>}
+function StructuredActivity(){const [rows,setRows]=useState<ActivityRow[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[offset,setOffset]=useState(0);const load=(start=offset)=>{setBusy(true);setError('');void api<{rows:ActivityRow[]}>(`/api/activity?offset=${start}`).then(v=>{setRows(v.rows);setOffset(start)}).catch(()=>setError('Could not load activity log.')).finally(()=>setBusy(false))};useEffect(()=>{load(0)},[]);return <section className="glass-card space-y-2 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">System Activity · {rows.length?`${offset+1}–${offset+rows.length}`:'No records'}</h3><div className="flex gap-2"><Button size="sm" variant="outline" disabled={busy||offset===0} onClick={()=>load(Math.max(0,offset-200))}>Previous</Button><Button size="sm" variant="outline" disabled={busy||rows.length<200} onClick={()=>load(offset+200)}>Next</Button><Button size="sm" variant="outline" disabled={busy} onClick={()=>load(0)}>Refresh</Button></div></div>{error&&<p role="alert">{error}</p>}<div className="max-h-96 overflow-auto divide-y">{rows.map(r=><details key={r.id} className="p-2 text-sm"><summary className="cursor-pointer"><span className="text-muted-foreground">{new Date(r.at).toLocaleString('en-GB')} · </span>{r.module} / {r.action} · {String(r.detail.username??'system')} · <span className={r.result==='failed'?'text-destructive':''}>{r.result}</span></summary><p className="text-xs text-muted-foreground">{[r.entity_id,r.project_id,r.task_id].filter(Boolean).join(' · ')}</p><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(r.detail,null,2)}</pre></details>)}</div></section>}
 
 // ---------------- Decisions log ----------------
 const DECISIONS: { tag: 'prompt' | 'demo' | 'open'; text: string }[] = [

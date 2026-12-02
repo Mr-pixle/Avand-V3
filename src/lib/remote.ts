@@ -20,9 +20,9 @@ export class ApiError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status }
 }
 
-export async function api<T = Record<string, unknown>>(path: string, body?: unknown): Promise<T> {
+export async function api<T = Record<string, unknown>>(path: string, body?: unknown, signal?:AbortSignal): Promise<T> {
   const res = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin',
+    method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', signal,
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -70,7 +70,7 @@ export class RemoteStore {
 
   async boot() {
     try {
-      const s = await api<{ me: { id: string } | null; server: ServerInfo }>('/api/session')
+      const s = await api<{ me: { id: string } | null; server: ServerInfo }>('/api/session',undefined,AbortSignal.timeout(30000))
       this.info = s.server ?? {}
       if (!s.me) { this.ui.theme = 'system'; this.phase = 'anon'; this.refresh(); return }
       if (this.me !== s.me.id) this.ui.theme = readTheme(s.me.id)
@@ -107,7 +107,7 @@ export class RemoteStore {
     this.loading = (async () => {
       try {
         const q = new URLSearchParams({ client: this.client, ...(full || !this.token ? {} : { base: this.token }) })
-        const r = await api<{ me: string; token: string; full: boolean; data?: Record<Collection, [string, unknown][]>; delta?: Delta; server: ServerInfo }>(`/api/state?${q}`)
+        const r = await api<{ me: string; token: string; full: boolean; data?: Record<Collection, [string, unknown][]>; delta?: Delta; server: ServerInfo }>(`/api/state?${q}`,undefined,AbortSignal.timeout(60000))
         this.token = r.token
         this.me = r.me
         this.info = r.server ?? this.info

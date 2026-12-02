@@ -16,7 +16,7 @@ import {
   recordFailure, sessionCookie, sessionUser, setPassword, throttled, verifyPassword, COOKIE,
 } from './auth'
 import type { Core } from './core'
-import type { Db } from './db'
+import type { Db,Tx } from './db'
 import type { Jobs } from './jobs'
 import { filesOf, prepare, Rejected } from './sanitize'
 import { deltaOf, sentOf, viewOf, type Sent } from './view'
@@ -24,6 +24,8 @@ import { BackupError, backupPassphrase, backupSummary, exportBackup, MAX_BACKUP_
 import { officeReportData } from '../src/lib/officeReport'
 import { MESSAGE_TOTAL_BYTES,canDownloadMessageFile } from '../src/lib/messaging'
 import { messageFileLimit,validateMessageFile,messageInlineMime } from './messageFiles'
+import { activity,insertActivity,readActivity } from './activity'
+import { BackupGate, type DailyBackup } from './dailyBackup'
 
 export interface AppConfig {
   core: Core; jobs: Jobs; db: Db
@@ -32,6 +34,7 @@ export interface AppConfig {
   syncEveryHours: number; writebackDelaySec: number; schedule: boolean
   version: string
   messageFileMB?:number
+  backupGate?:BackupGate;dailyBackup?:DailyBackup
 }
 
 class HttpError extends Error {
@@ -73,7 +76,8 @@ export function createApp(cfg: AppConfig) {
   const { core, jobs, db } = cfg
   // what each open tab already has, so the next read sends only what changed
   const views = new Map<string, { token: string; sent: Sent; at: number }>()
-  let backupBusy = false, restoring = false, activeRequests = 0
+  const backupGate=cfg.backupGate??new BackupGate();let restoring = false, activeRequests = 0
+  const record=async(action:string,module:string,me:User|null,result:'success'|'failed',detail:Record<string,unknown>={})=>{await insertActivity(db,[activity(action,module,me,result,detail)]).catch(()=>console.error('[audit] log write failed'))}
 
   const serverInfo = (me: User) => ({messageFileBytes:messageFileLimit(cfg.messageFileMB),...(has(me, 'control.section') ? {
     google: { configured: !!jobs.googleEmail, email: jobs.googleEmail }, syncEveryHours: cfg.schedule ? cfg.syncEveryHours : 0, writebackDelaySec: cfg.writebackDelaySec,
@@ -103,10 +107,11 @@ export function createApp(cfg: AppConfig) {
     const { me } = await need(req)
     // Company-wide archives include private, financial and credential data. Never delegate via ordinary roles.
     if (me.role !== 'ceo') throw new HttpError(403,'Company backups are restricted to the CEO account.')
-    if (backupBusy) throw new HttpError(409,'Another backup operation is in progress. Try again shortly.')
-    backupBusy = true
-    let paused = false
+    if (!backupGate.acquire()) throw new HttpError(409,'Another backup operation is in progress. Try again shortly.')
+    let paused = false,lockClient:Tx|undefined,locked=false
     try {
+      lockClient=await db.connect();locked=!!(await lockClient.query('SELECT pg_try_advisory_lock(20261202,1) AS acquired')).rows[0].acquired
+      if(!locked)throw new HttpError(409,'Another backup operation is in progress. Try again shortly.')
       const body = await readBody(req, mode === 'inspect' || mode === 'restore' ? Math.ceil(MAX_BACKUP_BYTES*4/3)+32768 : 16384) as Record<string,unknown> | null
       if (!body || typeof body !== 'object') throw new HttpError(400,'Invalid backup request.')
       const key = `backup:${me.id}`
@@ -116,7 +121,7 @@ export function createApp(cfg: AppConfig) {
       if (mode==='recovery') {
         const row = (await db.query<{data:Buffer}>('SELECT data FROM backup_recovery WHERE slot=1')).rows[0]
         if (!row) throw new HttpError(404,'No pre-restore recovery backup exists yet.')
-        return sendBackup(res,row.data,'Pre-Restore')
+        await record('recoveryDownload','backup',me,'success');return sendBackup(res,row.data,'Pre-Restore')
       }
       const passphrase = backupPassphrase(body.passphrase)
       if (mode==='download') {
@@ -126,13 +131,14 @@ export function createApp(cfg: AppConfig) {
           return exportBackup(db,passphrase)
         })
         await core.audit({userId:me.id,kind:'admin',text:'Encrypted company backup downloaded.'})
+        await record('download','backup',me,'success')
         return sendBackup(res,archive,'Backup')
       }
       if (typeof body.archive!=='string' || body.archive.length > Math.ceil(MAX_BACKUP_BYTES*4/3)+4) throw new HttpError(400,'Choose a backup file up to 128 MB.')
       const archive=Buffer.from(body.archive,'base64')
       if (archive.toString('base64')!==body.archive) throw new HttpError(400,'Invalid backup file encoding.')
       const payload=await openBackup(archive,passphrase), summary=backupSummary(payload,archive)
-      if (mode==='inspect') return send(res,200,summary)
+      if (mode==='inspect') {await record('inspect','backup',me,'success');return send(res,200,summary)}
       if (body.confirmation !== 'RESTORE' || body.fingerprint !== summary.fingerprint || body.replaceAccepted !== true) throw new HttpError(400,'Inspect the backup and explicitly confirm replacement first.')
       const recoveryPassphrase=backupPassphrase(body.recoveryPassphrase)
       if(recoveryPassphrase.normalize('NFC')===passphrase.normalize('NFC')) throw new HttpError(400,'Choose a separate recovery passphrase for the destination.')
@@ -145,17 +151,18 @@ export function createApp(cfg: AppConfig) {
       await core.exclusive(async()=>{
         const authNow=await auth(req)
         if(authNow?.me.role!=='ceo' || authNow.me.id!==me.id || !await verifyPassword(String(body.password),await passwordHashOf(db,me.id))) throw new HttpError(403,'Your session or account password changed. Sign in again.')
-        const next=await restoreBackup(db,payload,recoveryPassphrase,core.state,me.name)
+        const next=await restoreBackup(db,payload,recoveryPassphrase,core.state,me.name,me.id)
         views.clear()
         core.publishRestoredState(next)
       })
       return send(res,200,{ok:true,summary},{'set-cookie':clearCookie(cfg.secureCookies)})
     } catch(e) {
+      await record(mode,'backup',me,'failed',{reason:e instanceof BackupError?'invalid_archive_or_passphrase':e instanceof HttpError?`http_${e.status}`:'operation_failed'})
       if(e instanceof BackupError) throw new HttpError(400,e.message)
       if(e instanceof HttpError) throw e
       console.error('[backup] operation failed:', e instanceof Error ? e.name : 'unknown error')
       throw new HttpError(500,'The backup operation could not be completed. No restore changes were committed.')
-    } finally { try { if(paused) jobs.resumeAfterRestore() } catch { console.error('[backup] could not rearm background jobs') } finally { restoring=false; backupBusy=false } }
+    } finally { try { if(paused) jobs.resumeAfterRestore() } catch { console.error('[backup] could not rearm background jobs') } finally { if(locked)await lockClient?.query('SELECT pg_advisory_unlock(20261202,1)').catch(()=>{});lockClient?.release();restoring=false; backupGate.release() } }
   }
 
   /** Files of an action are stored with it in one transaction; the state keeps only their URL */
@@ -193,6 +200,7 @@ export function createApp(cfg: AppConfig) {
       if (!(e instanceof Rejected)) throw e
       // not something the app sends: recorded as a security event
       await core.audit({ userId: me.id, kind: 'security', text: `Rejected Request ${String((body.action as { type?: unknown })?.type ?? '?').slice(0, 40)}: ${e.message}` })
+      await record('action.rejected','action',me,'failed',{reason:'invalid_request'})
       return send(res, 403, { ok: false, denial: e.message })
     }
     const { action, newPassword, files } = prepared
@@ -247,11 +255,12 @@ export function createApp(cfg: AppConfig) {
     if (throttled(keys[0], 8) || throttled(keys[1], 40)) return send(res, 429, { ok: false, error: "There were many unsuccessful attempts; try again in 15 minutes." })
     const u = core.state.users.find((x) => x.username === username)
     const okPw = await verifyPassword(password, u ? await passwordHashOf(db, u.id) : undefined)
-    if (!u || !okPw) { keys.forEach(recordFailure); return send(res, 401, { ok: false, error: "Incorrect username or password." }) }
+    if (!u || !okPw) { keys.forEach(recordFailure);await record('login','auth',u??null,'failed',{reason:'invalid_credentials'}); return send(res, 401, { ok: false, error: "Incorrect username or password." }) }
     clearFailures(keys[0])
-    if (u.status === 'pending') return send(res, 403, { ok: false, error: "Your account has not yet been verified. You can log in after the project control is confirmed." })
-    if (u.status !== 'active') return send(res, 403, { ok: false, error: "This account is inactive." })
+    if (u.status === 'pending') {await record('login','auth',u,'failed',{reason:'pending_account'});return send(res, 403, { ok: false, error: "Your account has not yet been verified. You can log in after the project control is confirmed." })}
+    if (u.status !== 'active') {await record('login','auth',u,'failed',{reason:'inactive_account'});return send(res, 403, { ok: false, error: "This account is inactive." })}
     const token = await createSession(db, u.id)
+    await record('login','auth',u,'success')
     send(res, 200, { ok: true, me: u.id }, { 'set-cookie': sessionCookie(token, cfg.secureCookies) })
   }
 
@@ -284,6 +293,7 @@ export function createApp(cfg: AppConfig) {
     if (p) return send(res, 400, { ok: false, error: p })
     await setPassword(db, me.id, String(body.next))
     await dropSessionsOf(db, me.id, token)
+    await record('passwordChange','users',me,'success')
     clearFailures(key)
     send(res, 200, { ok: true })
   }
@@ -301,6 +311,7 @@ export function createApp(cfg: AppConfig) {
     await setPassword(db, target.id, String(body.password))
     await dropSessionsOf(db, target.id)
     await core.audit({ userId: me.id, kind: 'admin', text: `Password reset for ${target.username}` })
+    await record('passwordReset','users',me,'success',{targetId:target.id})
     send(res, 200, { ok: true })
   }
 
@@ -399,9 +410,12 @@ export function createApp(cfg: AppConfig) {
         if (m === 'POST' && p === '/api/backup/restore') return await onBackup(req,res,'restore')
         if (m === 'POST' && p === '/api/backup/recovery') return await onBackup(req,res,'recovery')
         if (m === 'POST' && p === '/api/auth/logout') {
+          const a=await auth(req);if(a)await record('logout','auth',a.me,'success')
           await dropSession(db, parseCookies(req.headers.cookie)[COOKIE])
           return send(res, 200, { ok: true }, { 'set-cookie': clearCookie(cfg.secureCookies) })
         }
+        if(m==='GET'&&p==='/api/activity'){const {me}=await need(req);if(me.role!=='ceo')throw new HttpError(403,'Full activity logs are restricted to the CEO.');const offset=Number(url.searchParams.get('offset')??0);if(!Number.isSafeInteger(offset)||offset<0)throw new HttpError(400,'Invalid log offset.');return send(res,200,{rows:await readActivity(db,200,offset)})}
+        if(m==='GET'&&p==='/api/backup/status'){const {me}=await need(req);if(me.role!=='ceo')throw new HttpError(403,'Company backups are restricted to the CEO.');return send(res,200,await cfg.dailyBackup?.status()??{enabled:false})}
         if (m === 'GET' && p === '/api/scores/report') {
           const { me } = await need(req)
           const q = url.searchParams, manager = has(me, 'points.manage')
@@ -434,6 +448,7 @@ export function createApp(cfg: AppConfig) {
       if (res.headersSent) { res.end(); return }
       if (e instanceof HttpError) return send(res, e.status, { ok: false, error: e.message })
       console.error('[http]', req.method, p, e)
+      if(tracked)await record('http.failure','system',null,'failed',{method:req.method,route:p.split('/').slice(0,4).join('/'),reason:'internal_error'})
       send(res, 500, { ok: false, error: "Internal server error; no changes were made." })
     } finally { if (tracked) activeRequests-- }
   }

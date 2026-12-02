@@ -7,6 +7,7 @@ import { reconcileDocumentReviews } from '../src/lib/documentReview'
 import { validMessageFilename,validScope,MESSAGE_HARD_FILE_BYTES,MESSAGE_MAX_FILES } from '../src/lib/messaging'
 import type { State } from '../src/lib/state'
 import { tx, type Db, type Tx } from './db'
+import { activity, insertActivity, readActivity, type Activity } from './activity'
 
 // Versioned, authenticated encrypted transfer; not a SQL dump or an executable archive.
 export const MAX_BACKUP_BYTES = 128 * 1024 * 1024
@@ -16,7 +17,7 @@ export class BackupError extends Error {}
 type Entity = { kind: Collection; id: string; data: unknown }
 type Credential = { user_id: string; hash: string }
 type StoredFile = { id: string; name: string; mime: string; size: number; data: string; owner: string | null; created_at: string }
-type Payload = { format: 1; createdAt: string; collections: readonly Collection[]; entities: Entity[]; credentials: Credential[]; files: StoredFile[] }
+type Payload = { format: 1; createdAt: string; collections: readonly Collection[]; entities: Entity[]; credentials: Credential[]; files: StoredFile[]; activity?:Activity[]; metadata?:{key:string;value:unknown}[] }
 
 export function backupPassphrase(value: unknown): string {
   if (typeof value !== 'string' || value.length < 12 || value.length > 200) throw new BackupError('Use a backup passphrase with 12–200 characters.')
@@ -49,6 +50,8 @@ const hashValid = (x: unknown) => typeof x === 'string' && /^scrypt\$16384\$8\$1
 export function validateBackup(raw: unknown): Payload {
   if (!object(raw) || raw.format !== 1 || !date(raw.createdAt) || !Array.isArray(raw.collections) || new Set(raw.collections).size!==raw.collections.length || !COLLECTIONS.every(c => c==='projectCategories'||c==='scoreOverrides'||raw.collections instanceof Array && raw.collections.includes(c)) || raw.collections.some(c=>!COLLECTIONS.includes(c as Collection))) return invalid('unsupported format or collections')
   if (!Array.isArray(raw.entities) || !Array.isArray(raw.credentials) || !Array.isArray(raw.files)) return invalid('missing data tables')
+  if(raw.activity!==undefined&&(!Array.isArray(raw.activity)||new Set(raw.activity.map(r=>r?.id)).size!==raw.activity.length||raw.activity.some(r=>!object(r)||!id(r.id)||!date(r.at)||!id(r.action)||!id(r.module)||!['success','failed'].includes(String(r.result))||!object(r.detail)||[r.actor_id,r.entity_id,r.project_id,r.task_id].some(v=>v!==null&&!id(v)))))return invalid('activity log rows')
+  if(raw.metadata!==undefined&&(!Array.isArray(raw.metadata)||new Set(raw.metadata.map(r=>r?.key)).size!==raw.metadata.length||raw.metadata.some(r=>!object(r)||!id(r.key)||!Object.hasOwn(r,'value')||r.value===null||r.key==='dailyBackupStatus')))return invalid('database metadata')
   const seen = new Set<string>(), by = new Map<Collection, [string, unknown][]>()
   for (const r of raw.entities) {
     if (!object(r) || !COLLECTIONS.includes(r.kind as Collection) || !id(r.id) || !Object.hasOwn(r, 'data') || r.data === null) return invalid('entity row')
@@ -77,6 +80,7 @@ export function validateBackup(raw: unknown): Payload {
     files.add(f.id)
   }
   const data = Object.fromEntries(COLLECTIONS.map(c => [c, fromEntries(c, by.get(c) ?? [])])) as unknown as Data
+  for(const f of [...data.attachments,...Object.values(data.documents).map(d=>d.file),...data.adminRequests.flatMap(r=>r.files??[])]){if(typeof f?.dataUrl==='string'&&f.dataUrl.startsWith('/api/files/')&&!files.has(f.dataUrl.slice('/api/files/'.length)))return invalid('attachment linkage')}
   for(const p of data.projects)if(p.chatMemberIds!==undefined&&(!Array.isArray(p.chatMemberIds)||new Set(p.chatMemberIds).size!==p.chatMemberIds.length||p.chatMemberIds.some(id=>typeof id!=='string'||!data.users.some(u=>u.id===id))))return invalid('project chat membership')
   for(const message of [...data.messages,...data.comments]){
     if(message.forwardScope!==undefined&&!validScope(message.forwardScope))return invalid('message forward scope')
@@ -118,15 +122,17 @@ export async function openBackup(archive: Buffer, passphrase: string) {
 
 export function backupSummary(payload: Payload, archive?: Buffer) {
   const count = (kind: Collection) => payload.entities.filter(r=>r.kind===kind).length
-  return { createdAt:payload.createdAt, users:count('users'), projects:count('projects'), tasks:count('tasks'), files:payload.files.length, records:payload.entities.length, ...(archive ? { fingerprint:createHash('sha256').update(archive).digest('hex') } : {}) }
+  return { createdAt:payload.createdAt, users:count('users'), projects:count('projects'), tasks:count('tasks'), files:payload.files.length, records:payload.entities.length, activities:payload.activity?.length??0, ...(archive ? { fingerprint:createHash('sha256').update(archive).digest('hex') } : {}) }
 }
 async function snapshot(c: Tx): Promise<Payload> {
-  const size = await c.query<{ total: string }>(`SELECT (COALESCE((SELECT sum(octet_length(data::text)+octet_length(id)+octet_length(kind)+100) FROM entities),0) + COALESCE((SELECT sum(size*2+500) FROM files),0) + COALESCE((SELECT sum(octet_length(hash)+200) FROM credentials),0))::text AS total`)
+  const size = await c.query<{ total: string }>(`SELECT (COALESCE((SELECT sum(octet_length(data::text)+octet_length(id)+octet_length(kind)+100) FROM entities),0) + COALESCE((SELECT sum(size*2+500) FROM files),0) + COALESCE((SELECT sum(octet_length(hash)+200) FROM credentials),0) + COALESCE((SELECT sum(octet_length(detail::text)+500) FROM activity_log),0) + COALESCE((SELECT sum(octet_length(value::text)+100) FROM meta),0))::text AS total`)
   if (Number(size.rows[0]?.total)>MAX_BACKUP_BYTES) throw new BackupError('The database is too large for an in-app backup. Use a database-level backup instead.')
   const entities = (await c.query<Entity>('SELECT kind,id,data FROM entities ORDER BY ins')).rows
   const credentials = (await c.query<Credential>('SELECT user_id,hash FROM credentials ORDER BY user_id')).rows
   const files = (await c.query<Omit<StoredFile,'data'|'created_at'> & { data:Buffer; created_at:Date }>('SELECT id,name,mime,size,data,owner,created_at FROM files ORDER BY id')).rows.map(f=>({...f, data:f.data.toString('base64'), created_at:f.created_at.toISOString()}))
-  return validateBackup({ format:1,createdAt:new Date().toISOString(),collections:COLLECTIONS,entities,credentials,files })
+  const activity=await readActivity(c)
+  const metadata=(await c.query<{key:string;value:unknown}>("SELECT key,value FROM meta WHERE key NOT IN ('dailyBackupStatus','lastScheduledSync') ORDER BY key")).rows
+  return validateBackup({ format:1,createdAt:new Date().toISOString(),collections:COLLECTIONS,entities,credentials,files,activity,metadata })
 }
 export async function exportBackup(db: Db, passphrase: string) {
   const payload = await tx(db, async c => { await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'); return snapshot(c) })
@@ -134,7 +140,7 @@ export async function exportBackup(db: Db, passphrase: string) {
 }
 
 /** Destination replacement and encrypted rollback snapshot are one transaction. Sessions never migrate. */
-export async function restoreBackup(db: Db, payload: Payload, passphrase: string, current: State, actorName: string): Promise<State> {
+export async function restoreBackup(db: Db, payload: Payload, passphrase: string, current: State, actorName: string,actorId?:string): Promise<State> {
   const by = new Map<Collection,[string,unknown][]>()
   for (const row of payload.entities) { if (!by.has(row.kind)) by.set(row.kind,[]); by.get(row.kind)!.push([row.id,row.data]) }
   const data = upgradeManualDocTypes(Object.fromEntries(COLLECTIONS.map(c=>[c,fromEntries(c,by.get(c)??[])])) as unknown as Data)
@@ -159,6 +165,11 @@ export async function restoreBackup(db: Db, payload: Payload, passphrase: string
     }
     for (const r of payload.credentials) await c.query('INSERT INTO credentials(user_id,hash) VALUES($1,$2)',[r.user_id,r.hash])
     for (const f of payload.files) await c.query('INSERT INTO files(id,name,mime,size,data,owner,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)',[f.id,f.name,f.mime,f.size,Buffer.from(f.data,'base64'),f.owner,f.created_at])
+    // Replace company history with the imported history; the destination trail is retained in the encrypted recovery snapshot above.
+    await c.query('DELETE FROM activity_log')
+    await insertActivity(c,payload.activity??[])
+    for(const r of payload.metadata??[])await c.query('INSERT INTO meta(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()',[r.key,JSON.stringify(r.value)])
+    await insertActivity(c,[activity('restore','backup',current.users.find(u=>u.id===actorId),'success',{sourceCreatedAt:payload.createdAt,projects:next.projects.length,tasks:Object.keys(next.tasks).length,files:payload.files.length})])
     await c.query("DELETE FROM meta WHERE key='lastScheduledSync'")
   })
   return next
