@@ -25,6 +25,8 @@ window.avandAuthenticate = async (mode, fields) => {
     throw new Error(messages[response.status] ?? 'Could not continue. Please try again.')
   }
 
+  const result = await response.json().catch(() => null)
+  if (result?.ok !== true) throw new Error('Avand returned an invalid sign-in response. Please try again.')
   if (!registering) {
     parent.postMessage({ type: 'AVAND_SIGNED_IN' }, location.origin)
   }

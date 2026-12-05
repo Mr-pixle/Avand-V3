@@ -362,14 +362,16 @@ export function createApp(cfg: AppConfig) {
     send(res, 200, { ok: true, runs: await jobs.flushWriteBack(true) })
   }
 
-  async function onStatic(res: ServerResponse, url: URL) {
+  async function onStatic(req: IncomingMessage, res: ServerResponse, url: URL) {
     if (!cfg.staticDir) return send(res, 404, { ok: false, error: 'not found' })
     const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '')
     const file = path.resolve(cfg.staticDir, rel || 'index.html')
     if (!file.startsWith(path.resolve(cfg.staticDir) + path.sep) && file !== path.resolve(cfg.staticDir)) return send(res, 404, { ok: false })
     const st = await stat(file).catch(() => null)
-    const isFile = !!st?.isFile() && !file.endsWith('preview.html')
-    if (!isFile || path.basename(file) === 'index.html') {
+    const isFile = st !== null && st.isFile() && !file.endsWith('preview.html')
+    const assetRequest = /^(assets|auth|board-assets)(\/|$)/i.test(rel) || !!path.extname(rel)
+    if (!isFile && assetRequest) return send(res, 404, { ok: false, error: 'File not found' })
+    if (!isFile || rel === 'index.html' || rel === '') {
       // the app itself (and every client-side route) with the server-mode marker
       const raw = await readFile(path.join(cfg.staticDir, 'index.html'), 'utf8')
       const indexHtml = raw.replace(/<html[^>]*>/i, (m) => `${m}<meta name="taraz-server" content="${cfg.version}">`)
@@ -377,10 +379,37 @@ export function createApp(cfg: AppConfig) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', 'content-security-policy': CSP, 'content-length': data.length })
       return res.end(data)
     }
-    const data = await readFile(file)
-    const hashed = /\.[0-9a-f]{8,}\.(js|css)$/.test(file)
-    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', ...(path.extname(file) === '.html' ? { 'content-security-policy': CSP } : {}), 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache', 'content-length': data.length })
-    res.end(data)
+    const ext = path.extname(file)
+    const hashed = /^assets\/[^/]+-[\w-]{8}\.[\w]+$/.test(rel)
+    const compressible = hashed && (ext === '.js' || ext === '.css') && st.size >= 1024
+    let responseFile = file
+    let size = st.size
+    if (compressible) {
+      res.setHeader('vary', 'Accept-Encoding')
+      const encodings = (req.headers['accept-encoding'] ?? '').toLowerCase().split(',').map(entry => entry.trim())
+      const gzip = encodings.find(entry => /^gzip(?:\s*;|$)/.test(entry))
+        ?? encodings.find(entry => /^\*(?:\s*;|$)/.test(entry))
+      if (gzip && !/;\s*q\s*=\s*0(?:\.0*)?\s*$/.test(gzip)) {
+        const compressed = await stat(file + '.gz').catch(() => null)
+        if (compressed?.isFile()) {
+          responseFile += '.gz'
+          size = compressed.size
+          res.setHeader('content-encoding', 'gzip')
+        }
+      }
+    }
+    const etag = `W/"${st.size.toString(16)}-${st.mtimeMs.toString(16)}"`
+    res.setHeader('etag', etag)
+    res.setHeader('cache-control', hashed ? 'public, max-age=31536000, immutable' : 'no-cache')
+    const validators = req.headers['if-none-match']?.split(',').map(tag => tag.trim().replace(/^W\//, ''))
+    if (validators?.includes(etag.slice(2)) || validators?.includes('*')) {
+      res.writeHead(304)
+      return res.end()
+    }
+    if (ext === '.html') res.setHeader('content-security-policy', CSP)
+    res.setHeader('content-type', TYPES[ext] ?? 'application/octet-stream')
+    res.setHeader('content-length', size)
+    res.end(req.method === 'HEAD' ? undefined : await readFile(responseFile))
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -443,7 +472,7 @@ export function createApp(cfg: AppConfig) {
         throw new HttpError(404, "The path was not found.")
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed')
-      return await onStatic(res, url)
+      return await onStatic(req, res, url)
     } catch (e) {
       if (res.headersSent) { res.end(); return }
       if (e instanceof HttpError) return send(res, e.status, { ok: false, error: e.message })
